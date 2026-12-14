@@ -11,6 +11,9 @@ Add a line under **Unreleased** in the same pull request as the change, in the s
 - Results grid: select a block of cells with Shift + click, drag or Shift + arrow keys, copy it as tab-separated text, and paste tab-separated text from a spreadsheet into an editable result (rows past the bottom are added as new rows); typing on a selected cell starts editing it
 - TLS verify modes: Verify CA and Verify full, with an optional custom CA certificate file; through an SSH tunnel the server's own host name is still checked
 - MySQL, Redis, CouchDB, InfluxDB and ClickHouse connections offer Prefer, which tries TLS and falls back to plain text
+- Open and save local `.sql` files from a query console (Open .sql, Save, Save as); a file opened with no console open starts without a connection until you pick one
+- Query parameters: `:name`, `@name` and `$1` placeholders ask for values before the query runs
+- Undo and redo also cover changes DataBug makes to the editor text, such as Format
 
 ### Fixed
 
@@ -27,17 +30,6 @@ Add a line under **Unreleased** in the same pull request as the change, in the s
 
 - Read-only and production checks also cover EXPLAIN ANALYZE, which runs the statement; on MySQL it runs inside a savepoint or transaction that is rolled back
 - Updates: on macOS an update installs only if its signature and notarization check out; downloads go to a private folder, use HTTPS only, and pages open only over HTTPS; `install.sh` checks the release checksums
-
-## [0.31.0] - 2026-12-11
-
-### Added
-
-- Open and save local `.sql` files from a query console (Open .sql, Save, Save as); a file opened with no console open starts without a connection until you pick one
-- Query parameters: `:name`, `@name` and `$1` placeholders ask for values before the query runs
-- Undo and redo also cover changes DataBug makes to the editor text, such as Format
-
-### Security
-
 - p521 0.14.1, which fixes RUSTSEC-2026-0662 (private keys could leak through the digest and prehash signing APIs; used by the SSH tunnel)
 - Passwords in connection URLs are masked in query history, and the history file is kept to a fixed size
 
