@@ -50,6 +50,12 @@ fn friendly(e: redis::RedisError) -> anyhow::Error {
     }
 }
 
+fn tls_server_name(cfg: &ConnectionConfig, fallback_host: &str) -> anyhow::Result<rustls::pki_types::ServerName<'static>> {
+    let sni = cfg.effective_tls_server_name();
+    let sni = if sni.is_empty() { fallback_host } else { sni }.to_string();
+    rustls::pki_types::ServerName::try_from(sni.clone()).map_err(|_| anyhow::anyhow!("{sni} isn't a valid host name for TLS"))
+}
+
 impl RedisConn {
     pub async fn connect(cfg: &ConnectionConfig, password: &str) -> anyhow::Result<Self> {
         let host = cfg.host.trim();
@@ -63,17 +69,40 @@ impl RedisConn {
         if !password.is_empty() {
             info = info.set_password(password);
         }
-        let tcp = tokio::time::timeout(Duration::from_secs(15), tokio::net::TcpStream::connect((host.as_str(), port)))
-            .await
-            .map_err(|_| anyhow::anyhow!("Timed out connecting to {host}:{port}"))??;
-        tcp.set_nodelay(true)?;
-        let conn = if cfg.ssl == SslMode::Require {
-            let tls = tokio_rustls::TlsConnector::from(std::sync::Arc::new(crate::tls::no_verify_config()));
-            let name = rustls::pki_types::ServerName::try_from(host.clone()).map_err(|_| anyhow::anyhow!("{host} isn't a valid host name for TLS"))?;
-            let stream = tls.connect(name, tcp).await?;
-            handshake(&info, stream).await?
+        let tls_cfg = if cfg.ssl != SslMode::Disable {
+            Some(std::sync::Arc::new(crate::tls::client_config(cfg.ssl, cfg.ca_cert_path.as_deref())?))
         } else {
-            handshake(&info, tcp).await?
+            None
+        };
+        let connect_tcp = || async {
+            let tcp = tokio::time::timeout(Duration::from_secs(15), tokio::net::TcpStream::connect((host.as_str(), port)))
+                .await
+                .map_err(|_| anyhow::anyhow!("Timed out connecting to {host}:{port}"))??;
+            tcp.set_nodelay(true)?;
+            Ok::<_, anyhow::Error>(tcp)
+        };
+        let tcp = connect_tcp().await?;
+        let conn = match cfg.ssl {
+            SslMode::Disable => handshake(&info, tcp).await?,
+            SslMode::Prefer => {
+                let tls = tokio_rustls::TlsConnector::from(tls_cfg.expect("tls config for Prefer"));
+                let name = tls_server_name(cfg, &host)?;
+                match tokio::time::timeout(Duration::from_secs(10), tls.connect(name, tcp)).await {
+                    Ok(Ok(stream)) => handshake(&info, stream).await?,
+                    Ok(Err(_)) | Err(_) => {
+                        let tcp = connect_tcp().await?;
+                        handshake(&info, tcp).await?
+                    }
+                }
+            }
+            SslMode::Require | SslMode::VerifyCa | SslMode::VerifyFull => {
+                let tls = tokio_rustls::TlsConnector::from(tls_cfg.expect("tls config for required TLS"));
+                let name = tls_server_name(cfg, &host)?;
+                let stream = tokio::time::timeout(Duration::from_secs(15), tls.connect(name, tcp))
+                    .await
+                    .map_err(|_| anyhow::anyhow!("Timed out during TLS handshake with {host}:{port}"))??;
+                handshake(&info, stream).await?
+            }
         };
         let mut c = RedisConn { conn, db };
         // the handshake signs in and selects the database; PING proves it
@@ -130,12 +159,18 @@ impl RedisConn {
         }
         // hash fields, for completing HGET key <field>
         let hashes: Vec<usize> = out.iter().enumerate().filter(|(_, t)| t.columns[0].data_type == "hash").map(|(i, _)| i).take(MAX_HASHES_SAMPLED).collect();
-        for i in hashes {
-            let v = self.run(&["HSCAN".into(), out[i].name.clone(), "0".into(), "COUNT".into(), "50".into()]).await?;
-            if let Value::Array(parts) = v {
-                if let Some(Value::Array(kv)) = parts.get(1) {
-                    for f in kv.iter().step_by(2).take(50) {
-                        out[i].columns.push(ColumnInfo { name: text(f), data_type: "field".into(), nullable: true, primary_key: false, default: None });
+        if !hashes.is_empty() {
+            let mut p = redis::pipe();
+            for &i in &hashes {
+                p.cmd("HSCAN").arg(&out[i].name).arg("0").arg("COUNT").arg("50");
+            }
+            let replies: Vec<Value> = p.query_async(&mut self.conn).await.map_err(friendly)?;
+            for (i, v) in hashes.into_iter().zip(replies) {
+                if let Value::Array(parts) = v {
+                    if let Some(Value::Array(kv)) = parts.get(1) {
+                        for f in kv.iter().step_by(2).take(50) {
+                            out[i].columns.push(ColumnInfo { name: text(f), data_type: "field".into(), nullable: true, primary_key: false, default: None });
+                        }
                     }
                 }
             }
@@ -313,6 +348,39 @@ fn streams_forever(name: &str) -> bool {
     matches!(name, "SUBSCRIBE" | "PSUBSCRIBE" | "SSUBSCRIBE" | "MONITOR" | "SYNC" | "PSYNC")
 }
 
+fn is_zero_timeout(s: &str) -> bool {
+    s.trim().parse::<f64>().is_ok_and(|t| t == 0.0)
+}
+
+fn has_block_zero(args: &[String]) -> bool {
+    let mut i = 1;
+    while i < args.len() {
+        if args[i].eq_ignore_ascii_case("STREAMS") {
+            break;
+        }
+        if args[i].eq_ignore_ascii_case("BLOCK") && args.get(i + 1).is_some_and(|v| is_zero_timeout(v)) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Commands with a 0 timeout that block forever in a console.
+fn blocks_forever(args: &[String]) -> bool {
+    let Some(first) = args.first() else { return false };
+    match first.to_ascii_uppercase().as_str() {
+        "BLPOP" | "BRPOP" | "BRPOPLPUSH" | "BLMOVE" | "BZPOPMIN" | "BZPOPMAX" => {
+            args.len() >= 3 && args.last().is_some_and(|v| is_zero_timeout(v))
+        }
+        "BLMPOP" | "BZMPOP" => args.get(1).is_some_and(|v| is_zero_timeout(v)),
+        "XREAD" | "XREADGROUP" => has_block_zero(args),
+        "WAIT" => args.get(2).is_some_and(|v| is_zero_timeout(v)),
+        "WAITAOF" => args.get(3).is_some_and(|v| is_zero_timeout(v)),
+        _ => false,
+    }
+}
+
 #[async_trait]
 impl DbConnection for RedisConn {
     fn capabilities(&self) -> Capabilities {
@@ -330,6 +398,9 @@ impl DbConnection for RedisConn {
         let name = first.to_ascii_uppercase();
         if streams_forever(&name) {
             anyhow::bail!("{name} streams until the connection closes, so it can't run in a console. Use redis-cli for it");
+        }
+        if blocks_forever(&args) {
+            anyhow::bail!("{name} with a 0 timeout blocks forever, so it can't run in a console. Pass a positive timeout or use redis-cli");
         }
         let v = self.run(&args).await?;
         if name == "SELECT" {
@@ -424,5 +495,39 @@ mod tests {
         assert_eq!(human_ttl(5_000), "expires in 5s");
         assert_eq!(human_ttl(3_700_000), "expires in 1h 1m");
         assert_eq!(human_ttl(90_000_000), "expires in 1d 1h");
+    }
+
+    #[test]
+    fn tls_sni_preserved_across_tunnel() {
+        let mut cfg = ConnectionConfig::new(databug_core::DbKind::Redis);
+        cfg.host = "redis.prod.example.com".into();
+        let tunneled = crate::tunneled_config(&cfg, 63790);
+        let name = tls_server_name(&tunneled, &tunneled.host).unwrap();
+        assert_eq!(name.to_str(), "redis.prod.example.com");
+    }
+
+    #[test]
+    fn blocks_forever_commands_are_rejected() {
+        assert!(blocks_forever(&args("BLPOP q 0")));
+        assert!(blocks_forever(&args("blpop q1 q2 0.0")));
+        assert!(blocks_forever(&args("BRPOP q 0")));
+        assert!(blocks_forever(&args("BRPOPLPUSH src dst 0")));
+        assert!(blocks_forever(&args("BLMOVE src dst LEFT RIGHT 0")));
+        assert!(blocks_forever(&args("BZPOPMIN z 0")));
+        assert!(blocks_forever(&args("bzpopmax z 0")));
+        assert!(blocks_forever(&args("blmpop 0 1 k LEFT")));
+        assert!(blocks_forever(&args("BZMPOP 0 1 k MIN")));
+        assert!(blocks_forever(&args("XREAD BLOCK 0 STREAMS s 0")));
+        assert!(blocks_forever(&args("xread count 10 block 0 streams s $")));
+        assert!(blocks_forever(&args("XREADGROUP GROUP g c BLOCK 0 STREAMS s >")));
+        assert!(blocks_forever(&args("WAIT 1 0")));
+        assert!(blocks_forever(&args("WAITAOF 1 0 0")));
+
+        assert!(!blocks_forever(&args("BLPOP q 5")));
+        assert!(!blocks_forever(&args("BLMPOP 5 1 k LEFT")));
+        assert!(!blocks_forever(&args("XREAD BLOCK 5000 STREAMS s 0")));
+        assert!(!blocks_forever(&args("XREAD STREAMS BLOCK 0")));
+        assert!(!blocks_forever(&args("WAIT 1 1000")));
+        assert!(!blocks_forever(&args("GET k")));
     }
 }
