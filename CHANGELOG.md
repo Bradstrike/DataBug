@@ -6,6 +6,8 @@ Add a line under **Unreleased** in the same pull request as the change, in the s
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-14
+
 ### Added
 
 - Results grid: select a block of cells with Shift + click, drag or Shift + arrow keys, copy it as tab-separated text, and paste tab-separated text from a spreadsheet into an editable result (rows past the bottom are added as new rows); typing on a selected cell starts editing it
