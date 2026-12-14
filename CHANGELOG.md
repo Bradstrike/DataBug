@@ -6,6 +6,28 @@ Add a line under **Unreleased** in the same pull request as the change, in the s
 
 ## [Unreleased]
 
+### Added
+
+- Results grid: select a block of cells with Shift + click, drag or Shift + arrow keys, copy it as tab-separated text, and paste tab-separated text from a spreadsheet into an editable result (rows past the bottom are added as new rows); typing on a selected cell starts editing it
+- TLS verify modes: Verify CA and Verify full, with an optional custom CA certificate file; through an SSH tunnel the server's own host name is still checked
+- MySQL, Redis, CouchDB, InfluxDB and ClickHouse connections offer Prefer, which tries TLS and falls back to plain text
+
+### Fixed
+
+- Ctrl/⌘ + A selects all in single-line text fields, also with non-Latin keyboard layouts, and the SSH port field no longer resets while you type
+- Rename no longer crashes on a name that starts with a dot, reserved words (such as `order` or `user`) are quoted, and quoted names with non-ASCII letters unquote correctly
+- Generated DDL: ClickHouse column changes use `MODIFY COLUMN`, SQL Server renames quote their parts, and NaN or infinite values are quoted in generated inserts
+- Schema compare points changed views and routines at the target schema too
+- CSV import quotes ClickHouse `String`, UUID, date and JSON columns, no longer rebuilds the import on every frame, and reads only the start of the file to detect the delimiter
+- A closed SSH tunnel is reopened instead of reused after a bastion restart or a network drop
+- MySQL queries that reach the row limit are cancelled on the server; ClickHouse rows too large to read end with an error instead of using memory without limit
+- Redis commands that would block forever (such as `BLPOP q 0`) are refused
+
+### Security
+
+- Read-only and production checks also cover EXPLAIN ANALYZE, which runs the statement; on MySQL it runs inside a savepoint or transaction that is rolled back
+- Updates: on macOS an update installs only if its signature and notarization check out; downloads go to a private folder, use HTTPS only, and pages open only over HTTPS; `install.sh` checks the release checksums
+
 ## [0.31.0] - 2026-12-11
 
 ### Added
