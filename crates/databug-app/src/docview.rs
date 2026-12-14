@@ -514,7 +514,7 @@ mod tests {
         let cols = vec![ColumnMeta::new("_id", "string"), ColumnMeta::new("n", "integer"), ColumnMeta::new("tags", "array"), ColumnMeta::new("_attachments", "object"), ColumnMeta::new("note", "string")];
         let mut v = ResultView::new("r".into(), cols, Dialect::Mongo, 1);
         for cell in [Some("photo:1"), Some("5"), Some(r#"["a","b"]"#), Some(r#"{"x.png":{"content_type":"image/png","length":10,"stub":true}}"#), None] {
-            v.data.push(cell);
+            std::sync::Arc::make_mut(&mut v.data).push(cell);
         }
         let d = row_document(&v, 0);
         assert_eq!(d["_id"], "photo:1");

@@ -12,7 +12,7 @@ use crate::drop_dialog::{DropDialog, DropOutcome, DropTarget};
 use crate::rename_dialog::{RenameDialog, RenameOutcome};
 use crate::table_editor::{EditorOutcome, TableEditor};
 use crate::editor::Editor;
-use crate::grid::{fmt_duration, group, EditTarget, GridAction, ResultView};
+use crate::grid::{fmt_duration, group, kind_supports_grid_tx, wrap_grid_tx, EditTarget, GridAction, ResultView};
 use crate::params_dialog::{ParamsDialog, ParamsOutcome};
 use crate::plan_view::PlanView;
 use crate::session::{Cmd, Ev, EvSender, Session, SessionId};
@@ -77,6 +77,7 @@ struct Running {
     explain: bool,
     analyze: bool,
     edit_refresh: Option<usize>,
+    rollback_on_error: bool,
     had_error: bool,
     /// reload the connection's schema when the job succeeds (DDL ran)
     refresh_after: bool,
@@ -302,6 +303,7 @@ pub struct DataBugApp {
     /// Attachment downloads in flight, by request id.
     attachment_reqs: HashMap<u64, AttachmentReq>,
     attachments_done: Vec<(u64, Result<Vec<u8>, String>)>,
+    export_rxs: Vec<mpsc::Receiver<Result<String, String>>>,
     /// Connections whose last sign-in failed, with the error. Nothing
     /// connects to them automatically until the user retries, so a wrong
     /// password can't lock the account with repeated attempts.
@@ -776,6 +778,7 @@ impl DataBugApp {
             doc_reselect: None,
             attachment_reqs: HashMap::new(),
             attachments_done: Vec::new(),
+            export_rxs: Vec::new(),
             failed: HashMap::new(),
             pending_virtual_refresh: HashSet::new(),
             meta_state: HashMap::new(),
@@ -1425,9 +1428,21 @@ impl DataBugApp {
             let (sql, range) = stmts.remove(0);
             tab.editor.running = Some(range.clone());
             tab.output.push(LogLine { at: now_hms(), kind: LogKind::Info, text: if analyze { "Explain analyze".into() } else { "Explain plan".into() }, sql: Some(one_line(&sql, 200)) });
-            tab.running = Some(Running { job, started: Instant::now(), stmts: vec![(sql.clone(), range)], done: 0, explain: true, analyze, edit_refresh: None, had_error: false, refresh_after: false, changes_schema: false, done_toast: None, result_for_stmt: HashMap::new() });
+            tab.running = Some(Running { job, started: Instant::now(), stmts: vec![(sql.clone(), range)], done: 0, explain: true, analyze, edit_refresh: None, rollback_on_error: false, had_error: false, refresh_after: false, changes_schema: false, done_toast: None, result_for_stmt: HashMap::new() });
             tab.session.as_ref().unwrap().send(Cmd::Explain { job, stmt: sql, analyze });
             return;
+        }
+        let mut rollback_on_error = false;
+        let is_grid_edit = edit_refresh.is_some_and(|i| i != usize::MAX);
+        if is_grid_edit && !stmts.is_empty() {
+            let can_tx = kind_supports_grid_tx(cfg.kind) && (tab.caps.transactions || tab.state != ConnState::Connected);
+            let r = stmts[0].1.start..stmts[0].1.start;
+            let raw: Vec<String> = stmts.iter().map(|(s, _)| s.clone()).collect();
+            let (wrapped, wrapped_tx) = wrap_grid_tx(raw, d, tab.in_tx, tab.manual_tx, can_tx);
+            if wrapped_tx {
+                stmts = wrapped.into_iter().map(|s| (s, r.clone())).collect();
+                rollback_on_error = true;
+            }
         }
         // manual transaction mode: open a transaction before the first change
         if tab.manual_tx && !tab.in_tx && (tab.caps.transactions || !matches!(d, Dialect::Mongo | Dialect::Redis)) && stmts.iter().any(|(s, _)| classify(s, d).modifies()) {
@@ -1442,20 +1457,21 @@ impl DataBugApp {
         let last = stmts.last().map(|s| s.1.end).unwrap_or(0);
         tab.editor.running = (first < last).then_some(first..last);
         tab.editor.error = None;
-        let n = stmts.len();
+        let n = if rollback_on_error { stmts.len().saturating_sub(2) } else { stmts.len() };
+        let single_sql = if rollback_on_error { stmts.get(1) } else { stmts.first() };
         tab.output.push(LogLine {
             at: now_hms(),
             kind: LogKind::Info,
             text: if n == 1 { "Running".into() } else { format!("Running {n} statements") },
-            sql: (n == 1).then(|| one_line(&stmts[0].0, 200)),
+            sql: (n == 1).then(|| single_sql.map(|s| one_line(&s.0, 200))).flatten(),
         });
-        tab.session.as_ref().unwrap().send(Cmd::Execute { job, stmts: stmts.iter().map(|s| s.0.clone()).collect(), opts: ExecOptions { row_limit: limit } });
+        tab.session.as_ref().unwrap().send(Cmd::Execute { job, stmts: stmts.iter().map(|s| s.0.clone()).collect(), opts: ExecOptions { row_limit: limit }, rollback_on_error });
         let (refresh_after, done_toast) = tab.after_job.take().unwrap_or((false, None));
         // a query that creates, alters or drops something reloads the schema
         // when it finishes, even if a later statement failed
         let d = tab.editor.dialect;
         let changes_schema = edit_refresh.is_none() && stmts.iter().any(|(s, _)| statement_parts(s, d).into_iter().any(|r| changes_schema(&s[r], d)));
-        tab.running = Some(Running { job, started: Instant::now(), stmts, done: 0, explain: false, analyze: false, edit_refresh, had_error: false, refresh_after, changes_schema, done_toast, result_for_stmt: HashMap::new() });
+        tab.running = Some(Running { job, started: Instant::now(), stmts, done: 0, explain: false, analyze: false, edit_refresh, rollback_on_error, had_error: false, refresh_after, changes_schema, done_toast, result_for_stmt: HashMap::new() });
     }
 
     fn tx_command(&mut self, sql: &str, ctx: &egui::Context) {
@@ -1487,6 +1503,22 @@ impl DataBugApp {
         }
         for (req, result) in std::mem::take(&mut self.attachments_done) {
             self.attachment_arrived(req, result);
+        }
+        let mut export_toasts = Vec::new();
+        self.export_rxs.retain(|rx| match rx.try_recv() {
+            Ok(Ok(m)) => {
+                export_toasts.push(m);
+                false
+            }
+            Ok(Err(e)) => {
+                export_toasts.push(e);
+                false
+            }
+            Err(mpsc::TryRecvError::Disconnected) => false,
+            Err(mpsc::TryRecvError::Empty) => true,
+        });
+        for msg in export_toasts {
+            self.toast(msg);
         }
         self.poll_compare(ctx);
     }
@@ -1652,11 +1684,12 @@ impl DataBugApp {
                         let Some(run) = tab.running.as_mut().filter(|r| r.job == job) else { continue };
                         run.done = idx + 1;
                         let (sql, range) = run.stmts.get(idx).cloned().unwrap_or_default();
+                        let is_auto_tx = run.rollback_on_error && (idx == 0 || idx + 1 == run.stmts.len());
                         if let Some(&ri) = run.result_for_stmt.get(&idx) {
                             tab.results[ri].elapsed = Some(elapsed);
                             let rows = tab.results[ri].row_count();
                             tab.output.push(LogLine { at: now_hms(), kind: LogKind::Ok, text: format!("{} row{} in {}{}", group(rows), if rows == 1 { "" } else { "s" }, fmt_duration(elapsed), if tab.results[ri].truncated { " (row limit reached)" } else { "" }), sql: None });
-                        } else if error.is_none() {
+                        } else if error.is_none() && !is_auto_tx {
                             tab.output.push(LogLine { at: now_hms(), kind: LogKind::Ok, text: format!("Completed in {}", fmt_duration(elapsed)), sql: Some(one_line(&sql, 120)) });
                         }
                         match &error {
@@ -1673,13 +1706,22 @@ impl DataBugApp {
                                 }
                             }
                         }
-                        if run.edit_refresh != Some(usize::MAX) {
+                        if run.edit_refresh != Some(usize::MAX) && !(is_auto_tx && error.is_none()) {
                             history = Some(HistoryEntry { at: now_secs(), connection: cfg.as_ref().map(|c| c.name.clone()).unwrap_or_default(), sql: crate::store::redact_secrets(&sql), ms: elapsed.as_millis() as u64, ok: error.is_none() });
                         }
                     }
                     Ev::JobDone { job } => {
                         if tab.running.as_ref().map(|r| r.job == job).unwrap_or(false) {
                             let run = tab.running.take().unwrap();
+                            if run.rollback_on_error && run.had_error && tab.in_tx {
+                                tab.in_tx = false;
+                                let msg = if d == Dialect::MySql {
+                                    "Rolled back transactional changes (non-transactional tables such as MyISAM may still reflect earlier statements)"
+                                } else {
+                                    "Changes rolled back"
+                                };
+                                tab.output.push(LogLine { at: now_hms(), kind: LogKind::Warn, text: msg.into(), sql: None });
+                            }
                             if let Some(ri) = run.edit_refresh.filter(|i| *i != usize::MAX) {
                                 if !run.had_error {
                                     if let Some(v) = tab.results.get_mut(ri) {
@@ -3995,7 +4037,22 @@ impl DataBugApp {
         actions
     }
 
+    fn has_modal_dialog(&self) -> bool {
+        self.dialog.is_some()
+            || self.confirm.is_some()
+            || self.console_delete.is_some()
+            || self.table_editor.is_some()
+            || self.csv.is_some()
+            || self.rename.is_some()
+            || self.drop.is_some()
+            || self.assembly.is_some()
+            || self.db_search.is_some()
+            || self.updates.window
+            || self.theme_editor
+    }
+
     fn bottom_panel(&mut self, ui: &mut egui::Ui, p: &Palette, ctx: &egui::Context) {
+        let allow_grid_shortcuts = !self.has_modal_dialog();
         let mut grid_action = GridAction::None;
         let mut insert: Option<String> = None;
         let mut toast: Option<String> = None;
@@ -4074,7 +4131,7 @@ impl DataBugApp {
                 }
             }
             BottomTab::Result(i) if i < tab.results.len() => {
-                grid_action = tab.results[i].show(ui, p);
+                grid_action = tab.results[i].show(ui, p, allow_grid_shortcuts);
                 if let GridAction::Run(stmts) = &grid_action {
                     let r = tab.editor.cursor..tab.editor.cursor;
                     let stmts = stmts.iter().map(|s| (s.clone(), r.clone())).collect();
@@ -4166,8 +4223,13 @@ impl DataBugApp {
                 });
             }
         }
-        if let GridAction::Toast(t) = grid_action {
-            toast = Some(t);
+        match grid_action {
+            GridAction::Toast(t) => toast = Some(t),
+            GridAction::ExportStarted(rx, t) => {
+                self.export_rxs.push(rx);
+                toast = Some(t);
+            }
+            GridAction::None | GridAction::Run(_) => {}
         }
         for (tab_id, i, doc_id, name, purpose) in fetches {
             self.fetch_attachment(tab_id, i, doc_id, name, purpose, ctx);
