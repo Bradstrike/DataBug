@@ -12,7 +12,8 @@ use crate::drop_dialog::{DropDialog, DropOutcome, DropTarget};
 use crate::rename_dialog::{RenameDialog, RenameOutcome};
 use crate::table_editor::{EditorOutcome, TableEditor};
 use crate::editor::Editor;
-use crate::grid::{fmt_duration, group, wrap_grid_tx, EditTarget, GridAction, ResultView};
+use crate::grid::{fmt_duration, group, kind_supports_grid_tx, wrap_grid_tx, EditTarget, GridAction, ResultView};
+use crate::params_dialog::{ParamsDialog, ParamsOutcome};
 use crate::plan_view::PlanView;
 use crate::session::{Cmd, Ev, EvSender, Session, SessionId};
 use crate::store::{HistoryEntry, Project, SavedEditor, Settings, Store};
@@ -87,6 +88,12 @@ struct Running {
     result_for_stmt: HashMap<usize, usize>,
 }
 
+enum TabFileAction {
+    Open,
+    Save(usize),
+    SaveAs(usize),
+}
+
 struct Tab {
     id: u64,
     conn_id: String,
@@ -109,6 +116,18 @@ struct Tab {
     /// editor version last copied into it (0 forces a copy).
     doc: u64,
     synced: u64,
+    /// Local `.sql` file backing this tab, if opened or saved to disk.
+    file_path: Option<std::path::PathBuf>,
+    /// Editor version when `file_path` was last loaded or saved.
+    saved_version: Option<u64>,
+    /// Last entered query parameter values for this tab.
+    param_values: HashMap<String, String>,
+}
+
+impl Tab {
+    fn is_dirty(&self) -> bool {
+        self.file_path.is_some() && self.saved_version != Some(self.editor.version())
+    }
 }
 
 struct CatalogEntry {
@@ -247,6 +266,7 @@ pub struct DataBugApp {
     drop: Option<DropDialog>,
     /// SQL Server: New assembly, or an assembly's Properties.
     assembly: Option<AssemblyDialog>,
+    params: Option<ParamsDialog>,
     pending_sources: HashMap<u64, SourcePurpose>,
     dialog: Option<ConnDialog>,
     editing_conn: Option<String>,
@@ -283,6 +303,7 @@ pub struct DataBugApp {
     /// Attachment downloads in flight, by request id.
     attachment_reqs: HashMap<u64, AttachmentReq>,
     attachments_done: Vec<(u64, Result<Vec<u8>, String>)>,
+    export_rxs: Vec<mpsc::Receiver<Result<String, String>>>,
     /// Connections whose last sign-in failed, with the error. Nothing
     /// connects to them automatically until the user retries, so a wrong
     /// password can't lock the account with repeated attempts.
@@ -734,6 +755,7 @@ impl DataBugApp {
             rename: None,
             drop: None,
             assembly: None,
+            params: None,
             pending_sources: HashMap::new(),
             dialog: None,
             editing_conn: None,
@@ -756,6 +778,7 @@ impl DataBugApp {
             doc_reselect: None,
             attachment_reqs: HashMap::new(),
             attachments_done: Vec::new(),
+            export_rxs: Vec::new(),
             failed: HashMap::new(),
             pending_virtual_refresh: HashSet::new(),
             meta_state: HashMap::new(),
@@ -1011,10 +1034,50 @@ impl DataBugApp {
             after_job: None,
             doc,
             synced: 0,
+            file_path: None,
+            saved_version: None,
+            param_values: HashMap::new(),
         });
         self.active = self.tabs.len() - 1;
         self.ensure_catalog(conn_id, ctx);
         self.explorer.reveal = Some(conn_id.to_string());
+        self.active
+    }
+
+    fn open_sql_file_tab(&mut self, conn_id: String, title: String, path: std::path::PathBuf, text: String) -> usize {
+        let id = self.id();
+        let dialect = self.conn(&conn_id).map(|c| c.kind.dialect()).unwrap_or(Dialect::Postgres);
+        let mut editor = Editor::new(egui::Id::new(("editor", id)), text, dialect);
+        editor.set_text(editor.text.clone());
+        let saved_version = (std::fs::read_to_string(&path).ok().as_deref() == Some(editor.text.as_str()))
+            .then_some(editor.version());
+        editor.clear_undo();
+        editor.select(0..0);
+        let doc = self.editors.iter().map(|e| e.id).chain(self.tabs.iter().map(|t| t.doc)).max().unwrap_or(0) + 1;
+        self.tabs.push(Tab {
+            id,
+            conn_id,
+            title,
+            editor,
+            results: Vec::new(),
+            bottom: BottomTab::Output,
+            output: Vec::new(),
+            plan: None,
+            running: None,
+            manual_tx: false,
+            in_tx: false,
+            session: None,
+            state: ConnState::Idle,
+            caps: Capabilities::default(),
+            tool: None,
+            after_job: None,
+            doc,
+            synced: 0,
+            file_path: Some(path),
+            saved_version,
+            param_values: HashMap::new(),
+        });
+        self.active = self.tabs.len() - 1;
         self.active
     }
 
@@ -1084,9 +1147,10 @@ impl DataBugApp {
                 e.title = t.title.clone();
                 e.conn_id = t.conn_id.clone();
                 e.schema = schema;
+                e.file_path = t.file_path.clone();
             }
             (false, None) => {
-                self.editors.push(SavedEditor { id: t.doc, conn_id: t.conn_id.clone(), title: t.title.clone(), text: t.editor.text.clone(), schema, updated: now_secs() });
+                self.editors.push(SavedEditor { id: t.doc, conn_id: t.conn_id.clone(), title: t.title.clone(), text: t.editor.text.clone(), schema, file_path: t.file_path.clone(), updated: now_secs() });
                 // keep the list bounded: drop the oldest closed consoles
                 while self.editors.len() > MAX_SAVED_EDITORS {
                     let open: HashSet<u64> = self.tabs.iter().map(|t| t.doc).collect();
@@ -1131,16 +1195,30 @@ impl DataBugApp {
             return;
         }
         let Some(e) = self.editors.iter().find(|e| e.id == id).cloned() else { return };
-        if self.conn(&e.conn_id).is_none() {
-            self.toast("That query console's connection no longer exists");
-            return;
-        }
-        let ti = self.open_console(&e.conn_id, Some(e.text.clone()), ctx);
+        let ti = if e.conn_id.is_empty() {
+            let Some(path) = e.file_path.clone() else {
+                self.toast("That query console's connection no longer exists");
+                return;
+            };
+            self.open_sql_file_tab(String::new(), e.title.clone(), path, e.text.clone())
+        } else {
+            if self.conn(&e.conn_id).is_none() {
+                self.toast("That query console's connection no longer exists");
+                return;
+            }
+            self.open_console(&e.conn_id, Some(e.text.clone()), ctx)
+        };
         let t = &mut self.tabs[ti];
         t.doc = e.id;
         t.title = e.title;
+        t.file_path = e.file_path;
+        t.saved_version = t.file_path.as_deref().and_then(|path| {
+            (std::fs::read_to_string(path).ok().as_deref() == Some(t.editor.text.as_str()))
+                .then_some(t.editor.version())
+        });
         t.synced = t.editor.version();
         t.editor.set_schema(e.schema);
+        t.editor.clear_undo();
         t.editor.select(0..0);
     }
 
@@ -1182,6 +1260,7 @@ impl DataBugApp {
 
     /// Point a console at another database of the same connection.
     fn set_tab_database(&mut self, ti: usize, conn_id: String, ctx: &egui::Context) {
+        let new_dialect = self.conn(&conn_id).map(|c| c.kind.dialect());
         let Some(t) = self.tabs.get_mut(ti) else { return };
         if t.conn_id == conn_id {
             return;
@@ -1195,6 +1274,9 @@ impl DataBugApp {
         }
         t.state = ConnState::Idle;
         t.conn_id = conn_id.clone();
+        if let Some(d) = new_dialect {
+            t.editor.dialect = d;
+        }
         t.editor.set_schema(None);
         t.synced = 0;
         self.ensure_catalog(&conn_id, ctx);
@@ -1272,6 +1354,10 @@ impl DataBugApp {
 
     fn request_run(&mut self, script: bool, explain: Option<bool>, ctx: &egui::Context) {
         let Some(tab) = self.tabs.get(self.active) else { return };
+        if self.conn(&tab.conn_id).is_none() {
+            self.toast("Choose a connection to run this file");
+            return;
+        }
         if tab.running.is_some() {
             self.toast("A query is already running in this query console");
             return;
@@ -1292,6 +1378,14 @@ impl DataBugApp {
             return;
         }
         let tab_id = tab.id;
+        let dialect = tab.editor.dialect;
+        let stmt_texts: Vec<&str> = stmts.iter().map(|(s, _)| s.as_str()).collect();
+        let params = databug_sql::params::find_params_in_stmts(&stmt_texts, dialect);
+        if !params.is_empty() {
+            let prev = tab.param_values.clone();
+            self.params = Some(ParamsDialog::new(tab_id, params, &prev, stmts, explain, None));
+            return;
+        }
         self.check_and_dispatch(tab_id, stmts, explain, None, ctx);
     }
 
@@ -1299,34 +1393,19 @@ impl DataBugApp {
         let Some(ti) = self.tabs.iter().position(|t| t.id == tab_id) else { return };
         let Some(cfg) = self.conn(&self.tabs[ti].conn_id).cloned() else { return };
         let d = cfg.kind.dialect();
-        let analyze_runs = explain == Some(true);
-        let mut reasons = Vec::new();
         // a SQL Server batch that runs whole is checked statement by statement
         let parts: Vec<&str> = stmts.iter().flat_map(|(s, _)| statement_parts(s, d).into_iter().map(move |r| &s[r])).collect();
-        for s in parts {
-            let kind = classify(s, d);
-            if explain.is_some() && !analyze_runs {
-                continue;
-            }
-            if cfg.read_only && kind.modifies() && !(analyze_runs && kind != StatementKind::Ddl) {
+        match check_statements_safety(&parts, d, &cfg, explain) {
+            SafetyCheck::BlockReadOnly { sql } => {
                 let t = &mut self.tabs[ti];
-                t.output.push(LogLine { at: now_hms(), kind: LogKind::Error, text: format!("Blocked: {} is read-only", cfg.name), sql: Some(one_line(s, 160)) });
+                t.output.push(LogLine { at: now_hms(), kind: LogKind::Error, text: format!("Blocked: {} is read-only", cfg.name), sql: Some(sql) });
                 t.bottom = BottomTab::Output;
-                return;
             }
-            for dz in dangers(s, d) {
-                reasons.push(format!("{} — {}", dz.message(), one_line(s, 80)));
+            SafetyCheck::Confirm(reasons) => {
+                self.confirm = Some(Confirm { tab_id, title: if cfg.production { "Run on production?".into() } else { "Run this statement?".into() }, reasons, stmts, explain, edit_refresh });
             }
-            if cfg.production && kind.modifies() && !analyze_runs {
-                reasons.push(format!("Changes data on production connection “{}” — {}", cfg.name, one_line(s, 80)));
-            }
+            SafetyCheck::Allow => self.dispatch(ti, stmts, explain, edit_refresh, ctx),
         }
-        reasons.dedup();
-        if !reasons.is_empty() {
-            self.confirm = Some(Confirm { tab_id, title: if cfg.production { "Run on production?".into() } else { "Run this statement?".into() }, reasons, stmts, explain, edit_refresh });
-            return;
-        }
-        self.dispatch(ti, stmts, explain, edit_refresh, ctx);
     }
 
     fn dispatch(&mut self, ti: usize, mut stmts: Vec<(String, Range<usize>)>, explain: Option<bool>, edit_refresh: Option<usize>, ctx: &egui::Context) {
@@ -1356,7 +1435,7 @@ impl DataBugApp {
         let mut rollback_on_error = false;
         let is_grid_edit = edit_refresh.is_some_and(|i| i != usize::MAX);
         if is_grid_edit && !stmts.is_empty() {
-            let can_tx = d.supports_transactions() && (tab.caps.transactions || tab.state != ConnState::Connected);
+            let can_tx = kind_supports_grid_tx(cfg.kind) && (tab.caps.transactions || tab.state != ConnState::Connected);
             let r = stmts[0].1.start..stmts[0].1.start;
             let raw: Vec<String> = stmts.iter().map(|(s, _)| s.clone()).collect();
             let (wrapped, wrapped_tx) = wrap_grid_tx(raw, d, tab.in_tx, tab.manual_tx, can_tx);
@@ -1378,12 +1457,13 @@ impl DataBugApp {
         let last = stmts.last().map(|s| s.1.end).unwrap_or(0);
         tab.editor.running = (first < last).then_some(first..last);
         tab.editor.error = None;
-        let n = stmts.len();
+        let n = if rollback_on_error { stmts.len().saturating_sub(2) } else { stmts.len() };
+        let single_sql = if rollback_on_error { stmts.get(1) } else { stmts.first() };
         tab.output.push(LogLine {
             at: now_hms(),
             kind: LogKind::Info,
             text: if n == 1 { "Running".into() } else { format!("Running {n} statements") },
-            sql: (n == 1).then(|| one_line(&stmts[0].0, 200)),
+            sql: (n == 1).then(|| single_sql.map(|s| one_line(&s.0, 200))).flatten(),
         });
         tab.session.as_ref().unwrap().send(Cmd::Execute { job, stmts: stmts.iter().map(|s| s.0.clone()).collect(), opts: ExecOptions { row_limit: limit }, rollback_on_error });
         let (refresh_after, done_toast) = tab.after_job.take().unwrap_or((false, None));
@@ -1425,11 +1505,18 @@ impl DataBugApp {
             self.attachment_arrived(req, result);
         }
         let mut export_toasts = Vec::new();
-        for tab in &mut self.tabs {
-            for r in &mut tab.results {
-                export_toasts.extend(r.poll_exports());
+        self.export_rxs.retain(|rx| match rx.try_recv() {
+            Ok(Ok(m)) => {
+                export_toasts.push(m);
+                false
             }
-        }
+            Ok(Err(e)) => {
+                export_toasts.push(e);
+                false
+            }
+            Err(mpsc::TryRecvError::Disconnected) => false,
+            Err(mpsc::TryRecvError::Empty) => true,
+        });
         for msg in export_toasts {
             self.toast(msg);
         }
@@ -1597,11 +1684,12 @@ impl DataBugApp {
                         let Some(run) = tab.running.as_mut().filter(|r| r.job == job) else { continue };
                         run.done = idx + 1;
                         let (sql, range) = run.stmts.get(idx).cloned().unwrap_or_default();
+                        let is_auto_tx = run.rollback_on_error && (idx == 0 || idx + 1 == run.stmts.len());
                         if let Some(&ri) = run.result_for_stmt.get(&idx) {
                             tab.results[ri].elapsed = Some(elapsed);
                             let rows = tab.results[ri].row_count();
                             tab.output.push(LogLine { at: now_hms(), kind: LogKind::Ok, text: format!("{} row{} in {}{}", group(rows), if rows == 1 { "" } else { "s" }, fmt_duration(elapsed), if tab.results[ri].truncated { " (row limit reached)" } else { "" }), sql: None });
-                        } else if error.is_none() {
+                        } else if error.is_none() && !is_auto_tx {
                             tab.output.push(LogLine { at: now_hms(), kind: LogKind::Ok, text: format!("Completed in {}", fmt_duration(elapsed)), sql: Some(one_line(&sql, 120)) });
                         }
                         match &error {
@@ -1618,7 +1706,7 @@ impl DataBugApp {
                                 }
                             }
                         }
-                        if run.edit_refresh != Some(usize::MAX) {
+                        if run.edit_refresh != Some(usize::MAX) && !(is_auto_tx && error.is_none()) {
                             history = Some(HistoryEntry { at: now_secs(), connection: cfg.as_ref().map(|c| c.name.clone()).unwrap_or_default(), sql: crate::store::redact_secrets(&sql), ms: elapsed.as_millis() as u64, ok: error.is_none() });
                         }
                     }
@@ -1627,7 +1715,12 @@ impl DataBugApp {
                             let run = tab.running.take().unwrap();
                             if run.rollback_on_error && run.had_error && tab.in_tx {
                                 tab.in_tx = false;
-                                tab.output.push(LogLine { at: now_hms(), kind: LogKind::Warn, text: "Changes rolled back".into(), sql: None });
+                                let msg = if d == Dialect::MySql {
+                                    "Rolled back transactional changes (non-transactional tables such as MyISAM may still reflect earlier statements)"
+                                } else {
+                                    "Changes rolled back"
+                                };
+                                tab.output.push(LogLine { at: now_hms(), kind: LogKind::Warn, text: msg.into(), sql: None });
                             }
                             if let Some(ri) = run.edit_refresh.filter(|i| *i != usize::MAX) {
                                 if !run.had_error {
@@ -3058,6 +3151,9 @@ impl DataBugApp {
             after_job: None,
             doc: 0,
             synced: 0,
+            file_path: None,
+            saved_version: None,
+            param_values: HashMap::new(),
         });
         self.active = self.tabs.len() - 1;
     }
@@ -3121,7 +3217,11 @@ impl DataBugApp {
     // ---------- UI ----------
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.dialog.is_some() || self.confirm.is_some() || self.console_delete.is_some() || self.table_editor.is_some() || self.csv.is_some() || self.rename.is_some() || self.drop.is_some() {
+        if self.dialog.is_some() || self.confirm.is_some() || self.console_delete.is_some() || self.table_editor.is_some() || self.csv.is_some() || self.rename.is_some() || self.drop.is_some() || self.params.is_some() {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::O))) {
+            self.open_sql_file(ctx);
             return;
         }
         // Ctrl/⌘ + Shift + T reopens the last closed console (before Ctrl/⌘ + T sees it)
@@ -3160,15 +3260,22 @@ impl DataBugApp {
             return;
         }
         let sc = |m: Modifiers, k: Key| KeyboardShortcut::new(m, k);
-        let (run_all, run, format, new_tab, close_tab, explain) = ctx.input_mut(|i| {
+        let (run_all, run, format, new_tab, close_tab, explain, save_as, save) = ctx.input_mut(|i| {
             let run_all = i.consume_shortcut(&sc(Modifiers::COMMAND | Modifiers::SHIFT, Key::Enter));
             let run = i.consume_shortcut(&sc(Modifiers::COMMAND, Key::Enter));
             let format = i.consume_shortcut(&sc(Modifiers::CTRL | Modifiers::ALT, Key::L)) || i.consume_shortcut(&sc(Modifiers::COMMAND | Modifiers::ALT, Key::L)) || i.consume_shortcut(&sc(Modifiers::COMMAND | Modifiers::SHIFT, Key::F));
             let new_tab = i.consume_shortcut(&sc(Modifiers::COMMAND, Key::T));
             let close_tab = i.consume_shortcut(&sc(Modifiers::COMMAND, Key::W));
             let explain = i.consume_shortcut(&sc(Modifiers::COMMAND | Modifiers::SHIFT, Key::E));
-            (run_all, run, format, new_tab, close_tab, explain)
+            let save_as = i.consume_shortcut(&sc(Modifiers::COMMAND | Modifiers::SHIFT, Key::S));
+            let save = !save_as && i.consume_shortcut(&sc(Modifiers::COMMAND, Key::S));
+            (run_all, run, format, new_tab, close_tab, explain, save_as, save)
         });
+        if save_as {
+            self.save_active_file(true);
+        } else if save {
+            self.save_active_file(false);
+        }
         if run_all {
             self.request_run(true, None, ctx);
         } else if run {
@@ -3209,6 +3316,108 @@ impl DataBugApp {
                 t.editor.set_text(f);
             }
         }
+    }
+
+    fn open_sql_file(&mut self, _ctx: &egui::Context) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("SQL", &["sql"])
+            .add_filter("All files", &["*"])
+            .pick_file()
+        else {
+            return;
+        };
+        if let Some(i) = self.tabs.iter().position(|t| t.file_path.as_ref() == Some(&path)) {
+            self.active = i;
+            self.tabs[i].editor.focus();
+            return;
+        }
+        let text = match std::fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) => {
+                self.toast(format!("Couldn't open {}: {e}", path.display()));
+                return;
+            }
+        };
+        let filename = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "query.sql".into());
+        let conn_id = self
+            .tabs
+            .get(self.active)
+            .map(|t| t.conn_id.clone())
+            .filter(|id| !id.is_empty() && self.conn(id).is_some())
+            .unwrap_or_default();
+        self.open_sql_file_tab(conn_id, filename, path, text);
+    }
+
+    fn save_active_file(&mut self, save_as: bool) {
+        self.save_tab_file(self.active, save_as);
+    }
+
+    fn handle_tab_file_action(&mut self, action: TabFileAction, ctx: &egui::Context) {
+        match action {
+            TabFileAction::Open => self.open_sql_file(ctx),
+            TabFileAction::Save(i) => self.save_tab_file(i, false),
+            TabFileAction::SaveAs(i) => self.save_tab_file(i, true),
+        }
+    }
+
+    fn save_tab_file(&mut self, ti: usize, save_as: bool) {
+        let Some(t) = self.tabs.get(ti).filter(|t| t.tool.is_none()) else {
+            return;
+        };
+        let path = if !save_as {
+            t.file_path.clone()
+        } else {
+            None
+        };
+        let path = match path {
+            Some(p) => p,
+            None => {
+                let default_name = t
+                    .file_path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| {
+                        let base = t.title.trim();
+                        if base.ends_with(".sql") {
+                            base.to_string()
+                        } else if base.is_empty() {
+                            "query.sql".to_string()
+                        } else {
+                            format!("{base}.sql")
+                        }
+                    });
+                let mut dlg = rfd::FileDialog::new()
+                    .add_filter("SQL", &["sql"])
+                    .add_filter("All files", &["*"])
+                    .set_file_name(&default_name);
+                if let Some(dir) = t.file_path.as_ref().and_then(|p| p.parent()) {
+                    dlg = dlg.set_directory(dir);
+                }
+                let Some(picked) = dlg.save_file() else {
+                    return;
+                };
+                picked
+            }
+        };
+        let contents = self.tabs[ti].editor.text.clone();
+        if let Err(e) = write_file_atomic(&path, contents.as_bytes()) {
+            self.toast(format!("Couldn't save {}: {e}", path.display()));
+            return;
+        }
+        let filename = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "query.sql".into());
+        let t = &mut self.tabs[ti];
+        t.file_path = Some(path);
+        t.title = filename.clone();
+        t.saved_version = Some(t.editor.version());
+        t.synced = 0;
+        self.toast(format!("Saved {filename}"));
     }
 
     /// The bar above the editor: Run, Explain, Cancel, the transaction mode
@@ -3324,6 +3533,22 @@ impl DataBugApp {
             if tb::button(ui, p, Kind::Ghost, Some(Icon::Format), "", false, true).on_hover_text("Reformat the query console  (Ctrl + Alt + L)").clicked() {
                 actions.push(10);
             }
+            let file_btn = tb::button(ui, p, Kind::Ghost, None, "File", true, true).on_hover_text("Open or save local .sql files");
+            tb::dropdown(ui, &file_btn, 210.0, |ui| {
+                let sc = |k: &str| if cfg!(target_os = "macos") { format!("⌘{k}") } else { format!("Ctrl+{k}") };
+                if ui.add(egui::Button::new("Open .sql…").shortcut_text(sc("O"))).clicked() {
+                    actions.push(12);
+                    tb::close(ui);
+                }
+                if ui.add(egui::Button::new("Save").shortcut_text(sc("S"))).clicked() {
+                    actions.push(13);
+                    tb::close(ui);
+                }
+                if ui.add(egui::Button::new("Save As…").shortcut_text(sc("Shift+S"))).clicked() {
+                    actions.push(14);
+                    tb::close(ui);
+                }
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 // the console's database and schema
@@ -3378,6 +3603,18 @@ impl DataBugApp {
                             }
                         });
                     }
+                } else if scope.is_none() && !self.connections.is_empty() {
+                    let btn = tb::button(ui, p, Kind::Ghost, Some(Icon::Schema), "No connection", true, true)
+                        .on_hover_text("Attach this file to a connection to run queries");
+                    tb::dropdown(ui, &btn, 260.0, |ui| {
+                        ui.label(RichText::new("Connection").size(11.5).color(p.muted));
+                        for c in &self.connections {
+                            if ui.selectable_label(false, &c.name).clicked() {
+                                pick_db = Some(c.id.clone());
+                                tb::close(ui);
+                            }
+                        }
+                    });
                 }
                 if let Some(cfg) = &cfg {
                     if cfg.read_only {
@@ -3442,6 +3679,9 @@ impl DataBugApp {
                         t.bottom = if t.bottom == BottomTab::History { BottomTab::Output } else { BottomTab::History };
                     }
                 }
+                12 => self.open_sql_file(ctx),
+                13 => self.save_active_file(false),
+                14 => self.save_active_file(true),
                 _ => {}
             }
         }
@@ -3628,10 +3868,11 @@ impl DataBugApp {
         });
     }
 
-    fn tab_strip(&mut self, ui: &mut egui::Ui, p: &Palette) -> (Option<usize>, Vec<usize>, bool) {
+    fn tab_strip(&mut self, ui: &mut egui::Ui, p: &Palette) -> (Option<usize>, Vec<usize>, bool, Option<TabFileAction>) {
         let mut select = None;
         let mut close: Vec<usize> = Vec::new();
         let mut new_tab = false;
+        let mut file_action: Option<TabFileAction> = None;
         let n_tabs = self.tabs.len();
         let live_tabs: HashSet<u64> = self.tabs.iter().filter(|t| self.liveness(ConnectionConfig::base_id(&t.conn_id)).0).map(|t| t.id).collect();
         // "query console 2 [store / public]": the name, then where it runs
@@ -3646,12 +3887,20 @@ impl DataBugApp {
                         let mut job = egui::text::LayoutJob::default();
                         let name_fmt = egui::TextFormat { font_id: if active { bold(12.5) } else { FontId::proportional(12.5) }, color: if active { p.text } else { p.muted }, ..Default::default() };
                         job.append(&t.title, 0.0, name_fmt);
+                        if t.is_dirty() {
+                            job.append(" *", 0.0, egui::TextFormat { font_id: bold(12.5), color: p.accent, ..Default::default() });
+                        }
                         if !scopes[i].is_empty() {
                             job.append(&format!("[{}]", scopes[i]), 5.0, egui::TextFormat { font_id: FontId::proportional(12.5), color: if active { p.muted } else { p.faint }, ..Default::default() });
                         }
                         let title_galley = ui.fonts(|f| f.layout_job(job));
                         let w = title_galley.size().x + 52.0;
                         let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 30.0), Sense::click());
+                        let resp = if let Some(path) = &t.file_path {
+                            resp.on_hover_text(path.display().to_string())
+                        } else {
+                            resp
+                        };
                         if active {
                             ui.painter().rect_filled(rect.shrink2(egui::vec2(0.0, 2.0)), CornerRadius::same(6), p.raised);
                             ui.painter().line_segment([egui::pos2(rect.left() + 8.0, rect.bottom() - 1.0), egui::pos2(rect.right() - 8.0, rect.bottom() - 1.0)], Stroke::new(2.0_f32, p.accent));
@@ -3689,6 +3938,21 @@ impl DataBugApp {
                         }
                         resp.context_menu(|ui| {
                             ui.set_min_width(190.0);
+                            if t.tool.is_none() {
+                                if ui.button("Open .sql file…").clicked() {
+                                    file_action = Some(TabFileAction::Open);
+                                    ui.close_menu();
+                                }
+                                if ui.button("Save").clicked() {
+                                    file_action = Some(TabFileAction::Save(i));
+                                    ui.close_menu();
+                                }
+                                if ui.button("Save As…").clicked() {
+                                    file_action = Some(TabFileAction::SaveAs(i));
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                            }
                             if ui.button("Close").clicked() {
                                 close = vec![i];
                                 ui.close_menu();
@@ -3718,7 +3982,7 @@ impl DataBugApp {
                 new_tab = true;
             }
         });
-        (select, close, new_tab)
+        (select, close, new_tab, file_action)
     }
 
     /// What the Consoles panel lists: per connection with an open tab or a
@@ -3959,8 +4223,13 @@ impl DataBugApp {
                 });
             }
         }
-        if let GridAction::Toast(t) = grid_action {
-            toast = Some(t);
+        match grid_action {
+            GridAction::Toast(t) => toast = Some(t),
+            GridAction::ExportStarted(rx, t) => {
+                self.export_rxs.push(rx);
+                toast = Some(t);
+            }
+            GridAction::None | GridAction::Run(_) => {}
         }
         for (tab_id, i, doc_id, name, purpose) in fetches {
             self.fetch_attachment(tab_id, i, doc_id, name, purpose, ctx);
@@ -4038,7 +4307,7 @@ impl DataBugApp {
                 let dir = self.store.data_dir().join("attachments").join(safe(&r.doc_id));
                 let path = dir.join(safe(&r.name).trim_start_matches('.'));
                 match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, &bytes)) {
-                    Ok(()) => crate::update::open_page(&path.to_string_lossy()),
+                    Ok(()) => crate::update::open_local_file(&path),
                     Err(e) => self.toast(format!("Couldn't save {}: {e}", r.name)),
                 }
             }
@@ -4398,6 +4667,32 @@ impl DataBugApp {
                 }
             }
         }
+        if let Some(pd) = self.params.as_mut() {
+            match pd.show(ctx, p) {
+                ParamsOutcome::Open => {}
+                ParamsOutcome::Cancel => self.params = None,
+                ParamsOutcome::Run => {
+                    let pd = self.params.take().unwrap();
+                    let values = pd.values_map();
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == pd.tab_id) {
+                        for (k, v) in &values {
+                            tab.param_values.insert(k.clone(), v.clone());
+                        }
+                        let dialect = tab.editor.dialect;
+                        let substituted: Vec<(String, Range<usize>)> = pd
+                            .stmts
+                            .into_iter()
+                            .map(|(sql, range)| (databug_sql::params::substitute_params(&sql, dialect, &values), range))
+                            .collect();
+                        self.check_and_dispatch(pd.tab_id, substituted, pd.explain, pd.edit_refresh, ctx);
+                    }
+                }
+                ParamsOutcome::RunAsIs => {
+                    let pd = self.params.take().unwrap();
+                    self.check_and_dispatch(pd.tab_id, pd.stmts, pd.explain, pd.edit_refresh, ctx);
+                }
+            }
+        }
     }
 
     /// CSV imports can be thousands of statements: run them as one job in a
@@ -4679,7 +4974,7 @@ impl DataBugApp {
                             self.flush_editors(false);
                             self.close_tab(ti);
                             let next = self.editors.iter().map(|e| e.id).max().unwrap_or(0) + 100;
-                            self.editors.push(SavedEditor { id: next, conn_id: id, title: "Low stock".into(), text: "SELECT name, stock FROM products WHERE stock < 10;".into(), schema: None, updated: now_secs().saturating_sub(3 * 3600) });
+                            self.editors.push(SavedEditor { id: next, conn_id: id, title: "Low stock".into(), text: "SELECT name, stock FROM products WHERE stock < 10;".into(), schema: None, file_path: None, updated: now_secs().saturating_sub(3 * 3600) });
                             self.active = 0;
                         }
                         "usages" => {
@@ -5375,13 +5670,16 @@ impl DataBugApp {
             if self.tabs.get(self.active).map(|t| t.tool.is_some()).unwrap_or(false) {
                 island.show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
-                    let (select, close, _) = self.tab_strip(ui, &p);
+                    let (select, close, _, file_action) = self.tab_strip(ui, &p);
                     if let Some(i) = select {
                         self.active = i;
                     }
                     if !close.is_empty() {
                         self.close_tabs(close);
                         return;
+                    }
+                    if let Some(fa) = file_action {
+                        self.handle_tab_file_action(fa, ctx);
                     }
                     ui.add_space(4.0);
                     self.tool_ui(ui, &p, ctx);
@@ -5406,7 +5704,7 @@ impl DataBugApp {
             egui::CentralPanel::default().frame(egui::Frame::new()).show_inside(ui, |ui| {
                 island.show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
-                    let (select, close, new_tab) = self.tab_strip(ui, &p);
+                    let (select, close, new_tab, file_action) = self.tab_strip(ui, &p);
                     if let Some(i) = select {
                         self.active = i;
                         self.tabs[i].editor.focus();
@@ -5415,6 +5713,9 @@ impl DataBugApp {
                         if let Some(id) = self.tabs.get(self.active).map(|t| t.conn_id.clone()) {
                             actions.push(Action::NewConsole(id));
                         }
+                    }
+                    if let Some(fa) = file_action {
+                        self.handle_tab_file_action(fa, ctx);
                     }
                     ui.add_space(2.0);
                     if !close.is_empty() {
@@ -5508,8 +5809,151 @@ impl DataBugApp {
             edge_resize(ctx);
         }
     }
-}    #[test]
-    fn wheel_lines_become_small_steps() {
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SafetyCheck {
+    Allow,
+    BlockReadOnly { sql: String },
+    Confirm(Vec<String>),
+}
+
+fn check_statements_safety(parts: &[&str], dialect: Dialect, cfg: &ConnectionConfig, explain: Option<bool>) -> SafetyCheck {
+    let analyze_runs = explain == Some(true);
+    let mut reasons = Vec::new();
+    for &s in parts {
+        let kind = classify(s, dialect);
+        if explain.is_some() && !analyze_runs {
+            continue;
+        }
+        if cfg.read_only && kind.modifies() {
+            return SafetyCheck::BlockReadOnly { sql: one_line(s, 160) };
+        }
+        for dz in dangers(s, dialect) {
+            reasons.push(format!("{} — {}", dz.message(), one_line(s, 80)));
+        }
+        if cfg.production && kind.modifies() {
+            let msg = if analyze_runs {
+                format!("EXPLAIN ANALYZE executes a modifying statement on production connection “{}” — {}", cfg.name, one_line(s, 80))
+            } else {
+                format!("Changes data on production connection “{}” — {}", cfg.name, one_line(s, 80))
+            };
+            reasons.push(msg);
+        }
+    }
+    reasons.dedup();
+    if reasons.is_empty() {
+        SafetyCheck::Allow
+    } else {
+        SafetyCheck::Confirm(reasons)
+    }
+}
+
+#[test]
+fn explain_analyze_write_checks_production_and_read_only() {
+    let mut prod = ConnectionConfig::new(DbKind::Postgres);
+    prod.name = "prod".into();
+    prod.production = true;
+
+    let res = check_statements_safety(&["DELETE FROM orders WHERE id = 1"], Dialect::Postgres, &prod, Some(true));
+    assert!(matches!(res, SafetyCheck::Confirm(ref r) if r.iter().any(|m| m.contains("EXPLAIN ANALYZE"))));
+
+    assert_eq!(check_statements_safety(&["SELECT 1"], Dialect::Postgres, &prod, Some(true)), SafetyCheck::Allow);
+    assert_eq!(check_statements_safety(&["DELETE FROM orders"], Dialect::Postgres, &prod, Some(false)), SafetyCheck::Allow);
+
+    let mut ro = ConnectionConfig::new(DbKind::Postgres);
+    ro.name = "ro".into();
+    ro.read_only = true;
+
+    assert!(matches!(
+        check_statements_safety(&["DELETE FROM orders WHERE id = 1"], Dialect::Postgres, &ro, Some(true)),
+        SafetyCheck::BlockReadOnly { .. }
+    ));
+    assert_eq!(check_statements_safety(&["SELECT 1"], Dialect::Postgres, &ro, Some(true)), SafetyCheck::Allow);
+    assert_eq!(check_statements_safety(&["DELETE FROM orders"], Dialect::Postgres, &ro, Some(false)), SafetyCheck::Allow);
+}
+
+fn resolve_atomic_target(path: &std::path::Path) -> std::path::PathBuf {
+    let is_symlink = std::fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
+    if !is_symlink {
+        return path.to_path_buf();
+    }
+    if let Ok(resolved) = std::fs::canonicalize(path) {
+        return resolved;
+    }
+    if let Ok(link) = std::fs::read_link(path) {
+        if link.is_absolute() {
+            return link;
+        }
+        if let Some(parent) = path.parent() {
+            return parent.join(link);
+        }
+        return link;
+    }
+    path.to_path_buf()
+}
+
+fn write_file_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let target = resolve_atomic_target(path);
+    let perms = std::fs::metadata(&target).ok().map(|m| m.permissions());
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = target.with_file_name(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+    let res = (|| -> std::io::Result<()> {
+        std::fs::write(&tmp, bytes)?;
+        if let Some(perms) = perms {
+            std::fs::set_permissions(&tmp, perms)?;
+        }
+        std::fs::rename(&tmp, &target)
+    })();
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[test]
+fn write_file_atomic_preserves_symlink_and_permissions() {
+    let dir = std::env::temp_dir().join(format!("databug-atomic-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("target.sql");
+    std::fs::write(&target, b"SELECT 1;").unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let link = dir.join("link.sql");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        write_file_atomic(&link, b"SELECT 2;").unwrap();
+
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "SELECT 2;");
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
+    }
+
+    #[cfg(not(unix))]
+    {
+        write_file_atomic(&target, b"SELECT 2;").unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "SELECT 2;");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wheel_lines_become_small_steps() {
         let m = egui::Modifiers::NONE;
         let e = vec![egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, -1.0), modifiers: m }, egui::Event::PointerGone];
         let out = crate::app::immediate_wheel(e, 40.0, 600.0);
