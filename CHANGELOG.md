@@ -6,13 +6,24 @@ Add a line under **Unreleased** in the same pull request as the change, in the s
 
 ## [Unreleased]
 
-## [0.32.0] - 2026-12-14
+## [0.33.0] - 2026-12-14
 
 ### Added
 
 - Results grid: saving edits runs them in one transaction where the database supports it, so a failed statement rolls back the rest
 - Results grid: a Value panel to read and edit a cell's full value, with a Pretty JSON view that keeps numbers exactly as stored
 - Results grid: exports to a file run in the background, so a large export doesn't freeze the window
+
+### Fixed
+
+- Sorting a numeric column compares large integers and decimals exactly, and can no longer crash
+- A row inserted without a primary key value must be refreshed before it can be edited or deleted, so the change isn't applied to the wrong row
+- Grid keyboard shortcuts no longer act while a dialog is open
+
+## [0.32.0] - 2026-12-14
+
+### Added
+
 - Results grid: select a block of cells with Shift + click, drag or Shift + arrow keys, copy it as tab-separated text, and paste tab-separated text from a spreadsheet into an editable result (rows past the bottom are added as new rows); typing on a selected cell starts editing it
 - TLS verify modes: Verify CA and Verify full, with an optional custom CA certificate file; through an SSH tunnel the server's own host name is still checked
 - MySQL, Redis, CouchDB, InfluxDB and ClickHouse connections offer Prefer, which tries TLS and falls back to plain text
@@ -22,9 +33,6 @@ Add a line under **Unreleased** in the same pull request as the change, in the s
 
 ### Fixed
 
-- Sorting a numeric column compares large integers and decimals exactly, and can no longer crash
-- A row inserted without a primary key value must be refreshed before it can be edited or deleted, so the change isn't applied to the wrong row
-- Grid keyboard shortcuts no longer act while a dialog is open
 - Ctrl/⌘ + A selects all in single-line text fields, also with non-Latin keyboard layouts, and the SSH port field no longer resets while you type
 - Rename no longer crashes on a name that starts with a dot, reserved words (such as `order` or `user`) are quoted, and quoted names with non-ASCII letters unquote correctly
 - Generated DDL: ClickHouse column changes use `MODIFY COLUMN`, SQL Server renames quote their parts, and NaN or infinite values are quoted in generated inserts
