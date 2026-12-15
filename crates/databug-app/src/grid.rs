@@ -287,6 +287,8 @@ pub struct ResultView {
     needs_refresh: BTreeSet<u32>,
     /// Toggleable right-side value viewer/editor panel.
     value_viewer: bool,
+    /// *Paste transposed* was picked: the next paste swaps rows and columns.
+    paste_transposed: bool,
     viewer_cell: Option<(u32, usize)>,
     viewer_buf: String,
     viewer_is_null: bool,
@@ -343,6 +345,7 @@ impl ResultView {
             inserted_from: None,
             needs_refresh: BTreeSet::new(),
             value_viewer: false,
+            paste_transposed: false,
             viewer_cell: None,
             viewer_buf: String::new(),
             viewer_is_null: false,
@@ -541,10 +544,36 @@ impl ResultView {
         }
     }
 
+    /// The selected cells on one line per column, values separated by
+    /// `, `: a column of `10, 3, 20` copies as `10, 3, 20`.
+    pub(crate) fn copy_selection_line(&self) -> Option<String> {
+        let (r0, r1, c0, c1) = self.selected_rect()?;
+        let lines: Vec<String> = (c0..=c1)
+            .map(|c| (r0..=r1).filter_map(|vr| self.order.get(vr)).map(|&dr| self.cell(dr, c).unwrap_or("")).collect::<Vec<_>>().join(", "))
+            .collect();
+        Some(lines.join("\n"))
+    }
+
+    /// Paste with rows and columns swapped: a column of values fills a row
+    /// to the right, and a row (tab- or comma-separated) fills a column down.
+    pub(crate) fn paste_transposed(&mut self, text: &str) -> (usize, usize) {
+        let mut m = parse_tsv(text);
+        if !text.contains('\t') {
+            m = m.into_iter().map(|r| r.iter().flat_map(|f| f.split(',').map(|v| v.trim().to_string())).collect()).collect();
+        }
+        let w = m.iter().map(Vec::len).max().unwrap_or(0);
+        let t: Vec<Vec<String>> = (0..w).map(|c| m.iter().map(|r| r.get(c).cloned().unwrap_or_default()).collect()).collect();
+        self.paste_matrix(t)
+    }
+
     /// Paste tab-separated values starting at the top-left cell of the current
     /// selection, appending new `+` rows when the pasted block extends past the
     /// bottom of the grid. Returns `(written_cells, skipped_key_locked_cells)`.
     pub(crate) fn paste_tsv(&mut self, text: &str) -> (usize, usize) {
+        self.paste_matrix(parse_tsv(text))
+    }
+
+    fn paste_matrix(&mut self, matrix: Vec<Vec<String>>) -> (usize, usize) {
         if !self.editable() || self.columns.is_empty() {
             return (0, 0);
         }
@@ -552,7 +581,6 @@ impl ResultView {
             self.rebuild_order();
         }
         let Some((start_vr, _, start_col, _)) = self.selected_rect() else { return (0, 0) };
-        let matrix = parse_tsv(text);
         if matrix.is_empty() {
             return (0, 0);
         }
@@ -895,8 +923,9 @@ impl ResultView {
             }
             if let (Some(_), true, None) = (self.selected, no_text_focus, &self.editing) {
                 let (up, down, left, right, shift_up, shift_down, shift_left, shift_right, copy, paste, enter, typed) = ui.input_mut(|i| {
+                    // Ctrl/⌘ + Shift + V pastes transposed
                     let paste = i.events.iter().find_map(|e| match e {
-                        egui::Event::Paste(s) => Some(s.clone()),
+                        egui::Event::Paste(s) => Some((s.clone(), i.modifiers.shift && i.modifiers.command)),
                         _ => None,
                     });
                     let no_cmd = !i.modifiers.command && !i.modifiers.ctrl && !i.modifiers.mac_cmd;
@@ -919,7 +948,7 @@ impl ResultView {
                         i.consume_key(egui::Modifiers::SHIFT, Key::ArrowDown),
                         i.consume_key(egui::Modifiers::SHIFT, Key::ArrowLeft),
                         i.consume_key(egui::Modifiers::SHIFT, Key::ArrowRight),
-                        i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+                        i.events.iter().any(|e| matches!(e, egui::Event::Copy)).then_some(i.modifiers.shift),
                         paste,
                         i.consume_key(egui::Modifiers::NONE, Key::F2),
                         typed,
@@ -949,14 +978,16 @@ impl ResultView {
                 if right {
                     self.move_selection(0, 1, false);
                 }
-                if copy {
-                    if let Some(text) = self.copy_selection_text() {
+                // Ctrl/⌘ + Shift + C copies the cells on one line
+                if let Some(one_line) = copy {
+                    if let Some(text) = if one_line { self.copy_selection_line() } else { self.copy_selection_text() } {
                         ui.ctx().copy_text(text);
                     }
                 }
-                if let Some(text) = paste {
+                if let Some((text, shift)) = paste {
+                    let transposed = shift || std::mem::take(&mut self.paste_transposed);
                     if self.editable() && self.elapsed.is_some() {
-                        let (written, skipped_locked) = self.paste_tsv(&text);
+                        let (written, skipped_locked) = if transposed { self.paste_transposed(&text) } else { self.paste_tsv(&text) };
                         if written == 0 && skipped_locked > 0 {
                             action = GridAction::Toast(KEY_LOCKED.into());
                         }
@@ -1254,6 +1285,19 @@ impl ResultView {
                                 }
                             }
                             resp.context_menu(|ui| {
+                                // right-clicked inside a block of selected cells
+                                if let Some((r0, r1, c0, c1)) = self.selected_rect().filter(|&(r0, r1, c0, c1)| self.selected_rows.is_empty() && (r1 > r0 || c1 > c0) && (r0..=r1).contains(&vr) && (c0..=c1).contains(&ci)) {
+                                    let n = (r1 - r0 + 1) * (c1 - c0 + 1);
+                                    if ui.button(format!("Copy {n} cells")).on_hover_text("One value per line  (Ctrl/⌘ + C)").clicked() {
+                                        ctx_action = Some((vr, ci, "Copy cells"));
+                                        ui.close_menu();
+                                    }
+                                    if ui.button(format!("Copy {n} cells on one line")).on_hover_text("Values separated by commas, as in 10, 3, 20  (Ctrl/⌘ + Shift + C)").clicked() {
+                                        ctx_action = Some((vr, ci, "Copy cells on one line"));
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                }
                                 // on a selected row, the row copies apply to every selected row
                                 let rows = if row_selected { n_selected.max(1) } else { 1 };
                                 let copy_rows = if rows > 1 { format!("Copy {rows} rows") } else { "Copy row".to_string() };
@@ -1300,6 +1344,10 @@ impl ResultView {
                                     }
                                     if ui.add_enabled(can_edit_cell, egui::Button::new("Set NULL")).on_disabled_hover_text(disabled_why).clicked() {
                                         ctx_action = Some((vr, ci, "Set NULL"));
+                                        ui.close_menu();
+                                    }
+                                    if ui.add_enabled(self.elapsed.is_some(), egui::Button::new("Paste transposed")).on_hover_text("Paste a column of values across a row, or a row (tab- or comma-separated) down a column  (Ctrl/⌘ + Shift + V)").clicked() {
+                                        ctx_action = Some((vr, ci, "Paste transposed"));
                                         ui.close_menu();
                                     }
                                 }
@@ -1412,6 +1460,23 @@ impl ResultView {
                     ui.ctx().copy_text(self.rows_text(&rows, what == "Copy rows with names"));
                 }
                 "Copy column name" => ui.ctx().copy_text(self.columns[ci].name.clone()),
+                "Copy cells" => {
+                    if let Some(t) = self.copy_selection_text() {
+                        ui.ctx().copy_text(t);
+                    }
+                }
+                "Copy cells on one line" => {
+                    if let Some(t) = self.copy_selection_line() {
+                        ui.ctx().copy_text(t);
+                    }
+                }
+                "Paste transposed" => {
+                    if self.selected_rect().is_none_or(|(r0, r1, c0, c1)| !(r0..=r1).contains(&vr) || !(c0..=c1).contains(&ci)) {
+                        self.select_cell(vr, ci, false);
+                    }
+                    self.paste_transposed = true;
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                }
                 "Filter by this value" => {
                     self.filter = self.cell(dr, ci).unwrap_or("null").to_string();
                     self.order_dirty = true;
@@ -2452,6 +2517,35 @@ mod tests {
         // plain arrow collapses the range back to a single cell
         g.move_selection(-1, 0, false);
         assert_eq!(g.selected_rect(), Some((0, 0, 0, 0)));
+    }
+
+    #[test]
+    fn column_copies_down_or_on_one_line() {
+        let mut g = three_rows();
+        g.rebuild_order();
+        g.select_cell(0, 0, false);
+        g.select_cell(2, 0, true);
+        assert_eq!(g.copy_selection_text().as_deref(), Some("1\n2\n3"));
+        assert_eq!(g.copy_selection_line().as_deref(), Some("1, 2, 3"));
+        // two columns: one line each
+        g.select_cell(2, 1, true);
+        assert_eq!(g.copy_selection_line().as_deref(), Some("1, 2, 3\na, b, c"));
+    }
+
+    #[test]
+    fn transposed_paste_swaps_rows_and_columns() {
+        let mut g = three_rows();
+        g.rebuild_order();
+        // a column of values fills a row to the right
+        g.select_cell(0, 1, false);
+        assert_eq!(g.paste_transposed("x\n7\n"), (2, 0));
+        assert_eq!((g.cell(0, 1), g.cell(0, 2)), (Some("x"), Some("7")));
+        assert_eq!(g.selected_rect(), Some((0, 0, 1, 2)));
+        // a comma-separated line fills a column down
+        g.select_cell(0, 1, false);
+        assert_eq!(g.paste_transposed("p, q, r"), (3, 0));
+        assert_eq!((g.cell(0, 1), g.cell(1, 1), g.cell(2, 1)), (Some("p"), Some("q"), Some("r")));
+        assert_eq!(g.selected_rect(), Some((0, 2, 1, 1)));
     }
 
     #[test]

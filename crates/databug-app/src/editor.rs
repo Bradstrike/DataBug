@@ -143,6 +143,8 @@ pub struct Editor {
     /// *Paste* was chosen in the right-click menu: insert the clipboard text
     /// when the window delivers it.
     pending_paste: bool,
+    /// The pending paste is *Paste transposed*.
+    paste_transposed: bool,
     /// Where the right-click menu was opened (byte offset), for *Go to definition*.
     menu_at: Option<usize>,
     /// Open the completion list on the next frame, as Ctrl + Space does
@@ -184,6 +186,7 @@ enum MenuPick {
     Cut,
     Copy,
     Paste,
+    PasteTransposed,
     SelectAll,
     Run,
     RunScript,
@@ -191,6 +194,23 @@ enum MenuPick {
     Find,
     Format,
     Comment,
+}
+
+/// Swap rows and columns of pasted values: lines become one line with the
+/// values separated by `, ` (a copied column `10`, `3`, `20` gives
+/// `10, 3, 20`; tab-separated columns give a line each), and a single line
+/// of tab- or comma-separated values becomes one value per line.
+pub(crate) fn transpose_text(text: &str) -> String {
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    let lines: Vec<&str> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+    if lines.len() == 1 {
+        let line = lines[0];
+        let sep = if line.contains('\t') { '\t' } else { ',' };
+        return line.split(sep).map(str::trim).collect::<Vec<_>>().join("\n");
+    }
+    let rows: Vec<Vec<&str>> = lines.iter().map(|l| l.split('\t').collect()).collect();
+    let w = rows.iter().map(Vec::len).max().unwrap_or(0);
+    (0..w).map(|c| rows.iter().map(|r| r.get(c).copied().unwrap_or("").trim()).collect::<Vec<_>>().join(", ")).collect::<Vec<_>>().join("\n")
 }
 
 fn char_to_byte(s: &str, ci: usize) -> usize {
@@ -297,6 +317,7 @@ impl Editor {
             scoped: None,
             request: None,
             pending_paste: false,
+            paste_transposed: false,
             menu_at: None,
             complete_now: false,
             press_anchor: None,
@@ -991,7 +1012,10 @@ impl Editor {
     pub fn show(&mut self, ui: &mut egui::Ui, p: &Palette, catalog: Option<&Catalog>, others: &[(String, &Catalog)], catalog_gen: u64, auto_complete: bool, font_size: f32) {
         let scoped = self.scoped_catalog(catalog, catalog_gen);
         let catalog = scoped.as_deref().or(catalog);
-        if self.pending_paste {
+        // a paste picked in the right-click menu, or Ctrl/⌘ + Shift + V
+        // (paste transposed) in the focused editor
+        let shift_paste = ui.ctx().memory(|m| m.has_focus(self.id)) && ui.input(|i| i.modifiers.shift && i.modifiers.command);
+        if self.pending_paste || shift_paste {
             let pasted = ui.input_mut(|i| {
                 let mut got = None;
                 i.events.retain(|e| match e {
@@ -1004,8 +1028,9 @@ impl Editor {
                 got
             });
             if let Some(t) = pasted {
+                let transposed = std::mem::take(&mut self.paste_transposed) || (shift_paste && !self.pending_paste);
                 self.pending_paste = false;
-                self.insert(&t);
+                self.insert(&if transposed { transpose_text(&t) } else { t });
             }
         }
         // ---- inspections (recomputed when text or catalog change) ----
@@ -1408,6 +1433,7 @@ impl Editor {
                 item(ui, has_sel, "Cut", key("X"), MenuPick::Cut);
                 item(ui, has_sel, "Copy", key("C"), MenuPick::Copy);
                 item(ui, true, "Paste", key("V"), MenuPick::Paste);
+                item(ui, true, "Paste transposed", key("Shift+V"), MenuPick::PasteTransposed);
                 item(ui, true, "Select all", key("A"), MenuPick::SelectAll);
                 ui.separator();
                 item(ui, true, if has_sel { "Run selection" } else { "Run all" }, key("Shift+Enter"), MenuPick::RunScript);
@@ -1428,8 +1454,9 @@ impl Editor {
                             }
                         }
                     }
-                    MenuPick::Paste => {
+                    MenuPick::Paste | MenuPick::PasteTransposed => {
                         self.pending_paste = true;
+                        self.paste_transposed = matches!(pick, MenuPick::PasteTransposed);
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                     }
                     MenuPick::SelectAll => self.select(0..self.text.len()),
@@ -1922,5 +1949,14 @@ mod tests {
         assert_eq!(big.undo_stack.len(), 1);
         assert!(big.undo());
         assert_eq!(big.text.len(), MAX_UNDO_BYTES + 1024);
+    }
+
+    #[test]
+    fn transposing_pasted_text() {
+        assert_eq!(transpose_text("10\n3\n20\n3\n8\n"), "10, 3, 20, 3, 8");
+        assert_eq!(transpose_text("10\r\n3\r\n20"), "10, 3, 20");
+        assert_eq!(transpose_text("10, 3, 20, 3, 8"), "10\n3\n20\n3\n8");
+        assert_eq!(transpose_text("a\tb"), "a\nb");
+        assert_eq!(transpose_text("1\ta\n2\tb"), "1, 2\na, b");
     }
 }

@@ -95,6 +95,11 @@ pub struct ExplorerCtx<'a> {
 pub struct ExplorerState {
     pub filter: String,
     open: HashSet<String>,
+    /// While a filter is typed, connections, databases, schemas and groups
+    /// open on their own; these are the ones closed since it last changed.
+    filter_closed: HashSet<String>,
+    filter_closed_for: String,
+    filtering: bool,
     pub selected: Option<String>,
     /// Open this connection's node on the next frame.
     pub reveal: Option<String>,
@@ -366,7 +371,7 @@ fn row_ex(ui: &mut egui::Ui, p: &Palette, st: &mut ExplorerState, logos: &Logos,
         return RowOut { clicked: false, double: false, edit: false, resp };
     }
     let selected = st.selected.as_deref() == Some(key);
-    let open = st.open.contains(key);
+    let open = is_open(st, key, st.filtering);
     let painter = ui.painter_at(rect.expand2(egui::vec2(0.0, 0.0)));
     if selected {
         painter.rect_filled(rect, CornerRadius::same(5), p.tree_selected);
@@ -459,7 +464,13 @@ fn row_ex(ui: &mut egui::Ui, p: &Palette, st: &mut ExplorerState, logos: &Logos,
         tip(st, br, "Edit");
     }
     if toggled || (resp.double_clicked() && expandable) {
-        if open {
+        if st.filtering && opens_when_filtering(key) {
+            if open {
+                st.filter_closed.insert(key.to_string());
+            } else {
+                st.filter_closed.remove(key);
+            }
+        } else if open {
             st.open.remove(key);
         } else {
             st.open.insert(key.to_string());
@@ -471,8 +482,18 @@ fn row_ex(ui: &mut egui::Ui, p: &Palette, st: &mut ExplorerState, logos: &Logos,
     RowOut { clicked: resp.clicked() && !toggled, double: resp.double_clicked(), edit, resp }
 }
 
+/// Rows the filter opens on their own so that matches show: connections,
+/// databases, schemas and object groups.
+fn opens_when_filtering(key: &str) -> bool {
+    ["c:", "d:", "s:", "g:"].iter().any(|p| key.starts_with(p))
+}
+
 fn is_open(st: &ExplorerState, key: &str, filtering: bool) -> bool {
-    filtering || st.open.contains(key)
+    if filtering && opens_when_filtering(key) {
+        !st.filter_closed.contains(key)
+    } else {
+        st.open.contains(key)
+    }
 }
 
 pub fn show(ui: &mut egui::Ui, p: &Palette, st: &mut ExplorerState, logos: &Logos, connections: &[ConnectionConfig], catalogs: &HashMap<String, CatalogView<'_>>, cx: &ExplorerCtx<'_>) -> Vec<Action> {
@@ -507,6 +528,12 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, st: &mut ExplorerState, logos: &Logo
     }
     let filter = st.filter.to_lowercase();
     let filtering = !filter.is_empty();
+    // a new filter shows its matches again, even under rows closed for the last one
+    if st.filter_closed_for != filter {
+        st.filter_closed.clear();
+        st.filter_closed_for = filter.clone();
+    }
+    st.filtering = filtering;
     // a mouse click often moves a few pixels between press and release; with
     // drag-to-scroll (meant for touch screens) that dragged the tree, rows
     // shifted under the pointer and the click was lost. The wheel and the
@@ -1816,6 +1843,34 @@ mod tests {
         }
         click_arrow(&mut h, "s:c1:sales", 1.0);
         assert!(h.st.open.contains("s:c1:sales"), "sales didn't open again");
+    }
+
+    #[test]
+    fn rows_close_while_filtering() {
+        let mut h = Harness::new(mssql_catalog());
+        h.cfg.kind = DbKind::MsSql;
+        h.connected.insert("c1".into());
+        h.st.filter = "table_0000".into();
+        for _ in 0..3 {
+            h.frame(0.0);
+        }
+        for (key, depth) in [("g:c1:sales:Table", 2.0), ("s:c1:sales", 1.0)] {
+            assert!(h.st.rects.contains_key(key), "{key} isn't shown");
+            assert!(is_open(&h.st, key, true), "{key} starts open");
+            click_arrow(&mut h, key, depth);
+            assert!(!is_open(&h.st, key, true), "{key} didn't close");
+        }
+        h.frame(0.0);
+        assert!(!h.st.rects.contains_key("g:c1:sales:Table"), "a closed schema still shows its groups");
+        click_arrow(&mut h, "s:c1:sales", 1.0);
+        assert!(is_open(&h.st, "s:c1:sales", true), "sales didn't open again");
+        // a new filter opens everything again; clearing it restores the tree as it was
+        h.st.filter = "table_000".into();
+        h.frame(0.0);
+        assert!(is_open(&h.st, "g:c1:sales:Table", true));
+        h.st.filter.clear();
+        h.frame(0.0);
+        assert!(!h.st.open.contains("s:c1:sales"));
     }
 
     #[test]

@@ -6,6 +6,15 @@ Add a line under **Unreleased** in the same pull request as the change, in the s
 
 ## [Unreleased]
 
+### Added
+
+- Results grid: copy selected cells on one line, separated by commas (`10, 3, 20`), with Ctrl/⌘ + Shift + C or from the right-click menu; *Paste transposed* (Ctrl/⌘ + Shift + V) pastes a column of values across a row, or a row down a column
+- Query editor: *Paste transposed* (Ctrl/⌘ + Shift + V or the right-click menu) pastes a copied column as one line, `10, 3, 20`, and a comma-separated line as one value per line
+
+### Fixed
+
+- Rows in the database explorer can be closed while the filter is on; before, every connection, schema and group stayed open
+
 ## [0.33.0] - 2026-12-14
 
 ### Added
