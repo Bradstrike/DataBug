@@ -6,6 +6,8 @@ Add a line under **Unreleased** in the same pull request as the change, in the s
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-15
+
 ### Added
 
 - Results grid: copy selected cells on one line, separated by commas (`10, 3, 20`), with Ctrl/⌘ + Shift + C or from the right-click menu; *Paste transposed* (Ctrl/⌘ + Shift + V) pastes a column of values across a row, or a row down a column
