@@ -167,7 +167,7 @@ jobs:
       - name: Linux installer
         if: startsWith(matrix.os, 'ubuntu')
         run: |
-          sudo apt-get update && sudo apt-get install -y libkrb5-dev
+          (sudo grep -rls packages.microsoft.com /etc/apt/sources.list /etc/apt/sources.list.d/ || true) | xargs -r sudo rm -f; sudo apt-get update && sudo apt-get install -y libkrb5-dev
           cargo build --release --locked --features kerberos
           mkdir -p DataBug dist
           cp target/release/databug DataBug/

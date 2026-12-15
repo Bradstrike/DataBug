@@ -32,7 +32,7 @@ jobs:
         run: rustup toolchain install 1.100 --profile minimal --component clippy --no-self-update && rustup default 1.100
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Headers for the optional drivers (Kerberos, ODBC)
-        run: sudo apt-get update && sudo apt-get install -y libkrb5-dev unixodbc-dev
+        run: (sudo grep -rls packages.microsoft.com /etc/apt/sources.list /etc/apt/sources.list.d/ || true) | xargs -r sudo rm -f; sudo apt-get update && sudo apt-get install -y libkrb5-dev unixodbc-dev
       - name: clippy (default build)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: clippy (all drivers)
@@ -66,7 +66,7 @@ jobs:
         run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Kerberos headers
-        run: sudo apt-get update && sudo apt-get install -y libkrb5-dev
+        run: (sudo grep -rls packages.microsoft.com /etc/apt/sources.list /etc/apt/sources.list.d/ || true) | xargs -r sudo rm -f; sudo apt-get update && sudo apt-get install -y libkrb5-dev
       - name: Seed databases
         run: |
           psql -h localhost -U postgres -c "create database store"
