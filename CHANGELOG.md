@@ -6,6 +6,8 @@ Add a line under **Unreleased** in the same pull request as the change, in the s
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-16
+
 ### Added
 
 - Waves theme: lines of blue and violet light flowing over deep navy
