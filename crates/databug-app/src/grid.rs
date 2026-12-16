@@ -1184,8 +1184,11 @@ impl ResultView {
                         row.col(|ui| {
                             let rect = ui.max_rect();
                             ui.painter().vline(rect.right() - 0.5, rect.y_range(), divider);
-                            let is_sel = sel == Some((vr, ci));
-                            let in_rect = sel_rect.is_some_and(|(r0, r1, c0, c1)| vr >= r0 && vr <= r1 && ci >= c0 && ci <= c1);
+                            // with whole rows selected (row numbers), the rows are
+                            // highlighted, not the cell that keyboard moves start from
+                            let rows_mode = n_selected > 0;
+                            let is_sel = !rows_mode && sel == Some((vr, ci));
+                            let in_rect = !rows_mode && sel_rect.is_some_and(|(r0, r1, c0, c1)| vr >= r0 && vr <= r1 && ci >= c0 && ci <= c1);
                             let edited = self.edits.contains_key(&(dr, ci as u16));
                             if row_deleted {
                                 ui.painter().rect_filled(rect, CornerRadius::ZERO, p.danger.gamma_multiply(0.16));

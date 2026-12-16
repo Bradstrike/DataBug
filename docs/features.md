@@ -27,7 +27,7 @@ Everything DataBug does, in detail. Back to the [README](../README.md).
 - **Find in database**: press `Ctrl/⌘ + F` again in the find bar, outside the editor, or use *Find* in the explorer. Searches object names, columns, and optionally the definitions of views, routines and triggers, in one connection or all of them. Click a result to reveal it in the explorer, double-click to open it. *Search table data…* generates a query that counts matching rows in every text column.
 
 **Themes**
-- Eight built-in themes: Dark (default), Light, Midnight, Forest, Pink, Purple, Paper and High contrast, picked from the theme menu (the palette at the right of the top bar). *Customize colors…* lets you change any of the 25 colors per theme: the query console editor's text, keywords, strings, numbers, comments, functions, quoted names, parameters and operators first, then the interface's. Each color and the whole theme can be reset.
+- Built-in themes: Dark (default), Light, Midnight, Forest, Pink, Purple, Paper (ruled school paper, with a red margin and punched holes), High contrast and Terminal, and the moving Night sky, Hacker, Synthwave and Waves (flowing blue and violet lines on navy), picked from the theme menu (the palette at the right of the top bar). *Fonts and colors…* sets the interface's and the editor's fonts and lets you change any of the 25 colors per theme: the query console editor's text, keywords, strings, numbers, comments, functions, quoted names, parameters and operators first, then the interface's. Each color and the whole theme can be reset.
 
 **Editor**
 - Syntax highlighting per dialect, line numbers, current-line highlight, toggle comment (`Ctrl/⌘ + /`), formatter (`Ctrl + Alt + L`).

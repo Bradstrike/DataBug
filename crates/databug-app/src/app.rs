@@ -3759,11 +3759,8 @@ impl DataBugApp {
                     // the color editor lists the editor's colors first (text,
                     // keywords, strings, …), then the interface's; a color picker
                     // can't open inside this menu, which closes when another opens
-                    if ui.add(egui::Button::new("Fonts…").min_size(egui::vec2(ui.available_width(), 24.0))).on_hover_text("The interface's and the editor's fonts").clicked() {
-                        self.theme_editor = true;
-                        tb::close(ui);
-                    }
-                    if ui.add(egui::Button::new("Customize colors…").min_size(egui::vec2(ui.available_width(), 24.0))).on_hover_text("Editor text, keywords, strings, comments and the interface's colors").clicked() {
+                    // fonts and colors are in the same editor
+                    if ui.add(egui::Button::new("Fonts and colors…").min_size(egui::vec2(ui.available_width(), 24.0))).on_hover_text("The interface's and the editor's fonts; editor text, keywords, strings, comments and the interface's colors").clicked() {
                         self.theme_editor = true;
                         tb::close(ui);
                     }

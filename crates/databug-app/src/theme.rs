@@ -22,12 +22,14 @@ pub enum ThemeKind {
     NightSky,
     /// Animated: columns of green code falling down the window.
     Hacker,
-    /// Animated: a striped sunset over a scrolling neon grid.
+    /// Animated: a sunset over a scrolling neon grid.
     Synthwave,
+    /// Animated: flowing blue and violet lines on deep navy.
+    Waves,
 }
 
 impl ThemeKind {
-    pub const ALL: [ThemeKind; 12] = [
+    pub const ALL: [ThemeKind; 13] = [
         ThemeKind::Dark,
         ThemeKind::Light,
         ThemeKind::Midnight,
@@ -40,6 +42,7 @@ impl ThemeKind {
         ThemeKind::NightSky,
         ThemeKind::Hacker,
         ThemeKind::Synthwave,
+        ThemeKind::Waves,
     ];
 
     pub fn label(self) -> &'static str {
@@ -56,12 +59,19 @@ impl ThemeKind {
             ThemeKind::NightSky => "Night sky",
             ThemeKind::Hacker => "Hacker",
             ThemeKind::Synthwave => "Synthwave",
+            ThemeKind::Waves => "Waves",
         }
     }
 
     /// Themes with a moving background behind see-through panels.
     pub fn animated(self) -> bool {
-        matches!(self, ThemeKind::NightSky | ThemeKind::Hacker | ThemeKind::Synthwave)
+        matches!(self, ThemeKind::NightSky | ThemeKind::Hacker | ThemeKind::Synthwave | ThemeKind::Waves)
+    }
+
+    /// Themes with a picture behind see-through panels: the animated ones,
+    /// and Paper's ruled sheet, which stays still.
+    pub fn has_backdrop(self) -> bool {
+        self.animated() || self == ThemeKind::Paper
     }
 
     pub fn is_dark(self) -> bool {
@@ -226,10 +236,11 @@ pub const FOREST: Palette = Palette {
     syn_operator: rgb(0xB6C4AE),
 };
 
-/// Warm off-white paper with ink-dark text.
+/// A sheet of ruled school paper: blue lines and a red margin showing
+/// through near-white panels, with ink-dark text.
 pub const PAPER: Palette = Palette {
-    canvas: rgb(0xE9E2D3),
-    island: rgb(0xFBF7EE),
+    canvas: glass(0xF7F5EE, 60),
+    island: glass(0xFFFEFA, 95),
     raised: rgb(0xF1EBDD),
     hover: rgb(0xEAE2D0),
     selection: rgb(0xF2DFAE),
@@ -241,7 +252,7 @@ pub const PAPER: Palette = Palette {
     success: rgb(0x4E7D2B),
     danger: rgb(0xB8352F),
     warning: rgb(0x9C6A00),
-    grid_alt: rgb(0xF5F0E4),
+    grid_alt: glass(0xF1EEE4, 60),
     edited: rgb(0xFFEFB8),
     tree_selected: rgb(0xE3D9C3),
     syn_keyword: rgb(0x8A3B12),
@@ -458,6 +469,35 @@ pub const SYNTHWAVE: Palette = Palette {
     syn_operator: rgb(0xFF8BDA),
 };
 
+/// Blue and violet light lines flowing over deep navy.
+pub const WAVES: Palette = Palette {
+    canvas: glass(0x020617, 50),
+    island: glass(0x050B24, 125),
+    raised: rgb(0x131C48),
+    hover: glass(0x1C2A66, 210),
+    selection: rgb(0x23408F),
+    border: rgb(0x1E2B5E),
+    text: rgb(0xE3ECFF),
+    muted: rgb(0x8EA2D8),
+    faint: rgb(0x55649A),
+    accent: rgb(0x3DB2FF),
+    success: rgb(0x5EE6B4),
+    danger: rgb(0xFF6B8B),
+    warning: rgb(0xF7D07A),
+    grid_alt: glass(0x0D1638, 70),
+    edited: rgb(0x34331F),
+    tree_selected: glass(0x020414, 220),
+    syn_keyword: rgb(0x6FB7FF),
+    syn_string: rgb(0xF2D388),
+    syn_number: rgb(0xFF9EC4),
+    syn_comment: rgb(0x5D6C9E),
+    syn_ident: rgb(0xD4E0FF),
+    syn_quoted: rgb(0xB794FF),
+    syn_function: rgb(0x5CE1FF),
+    syn_param: rgb(0xFFD27F),
+    syn_operator: rgb(0x9FB4FF),
+};
+
 pub fn preset(kind: ThemeKind) -> &'static Palette {
     match kind {
         ThemeKind::Dark => &DARK,
@@ -472,6 +512,7 @@ pub fn preset(kind: ThemeKind) -> &'static Palette {
         ThemeKind::NightSky => &NIGHT_SKY,
         ThemeKind::Hacker => &HACKER,
         ThemeKind::Synthwave => &SYNTHWAVE,
+        ThemeKind::Waves => &WAVES,
     }
 }
 

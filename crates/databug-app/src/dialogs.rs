@@ -490,12 +490,12 @@ impl ConnDialog {
             }
             SshAuth::Agent => {
                 ui.label("");
-                ui.label(RichText::new("Uses the keys in your running SSH agent (ssh-agent, 1Password, Pageant or the Windows OpenSSH agent).").size(11.5).color(p.faint));
+                note(ui, p, "Uses the keys in your running SSH agent (ssh-agent, 1Password, Pageant or the Windows OpenSSH agent).");
                 ui.end_row();
             }
         }
         ui.label("");
-        ui.label(RichText::new("The database host and port above are reached from the SSH server, so use the address it knows the database by (often localhost).").size(11.5).color(p.faint));
+        note(ui, p, "The database host and port above are reached from the SSH server, so use the address it knows the database by (often localhost).");
         ui.end_row();
     }
 
@@ -771,6 +771,15 @@ fn port_input(ui: &mut egui::Ui, p: &Palette, id_salt: &str, port: &mut u16) -> 
     out.inner.on_hover_text("Port (1–65535)")
 }
 
+/// A small grey note in the form's second column, wrapped to the fields'
+/// width so turning on the SSH tunnel makes the form taller, not wider.
+fn note(ui: &mut egui::Ui, p: &Palette, text: &str) {
+    ui.scope(|ui| {
+        ui.set_max_width(380.0);
+        ui.add(egui::Label::new(RichText::new(text).size(11.5).color(p.faint)).wrap());
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -841,3 +850,4 @@ mod tests {
         assert_eq!(db_port, 5432);
     }
 }
+

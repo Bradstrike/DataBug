@@ -1,5 +1,5 @@
-//! Moving backgrounds for the animated themes (Night sky, Hacker,
-//! Synthwave). They are painted first, under the panels, which those themes
+//! Backgrounds for the animated themes (Night sky, Hacker, Synthwave,
+//! Waves) and Paper's still ruled sheet. They are painted first, under the panels, which those themes
 //! make see-through. Nothing is stored between frames: every star, raindrop
 //! and grid line is worked out from the time and a hash, so the scenes cost
 //! no memory and look the same after a resize.
@@ -14,7 +14,7 @@ const FRAME: Duration = Duration::from_millis(33);
 /// Paint `kind`'s scene behind everything, if it has one. `radius` is the
 /// window's painted corner radius (0 when the system draws the corners).
 pub fn paint(ctx: &egui::Context, kind: ThemeKind, radius: u8) {
-    if !kind.animated() {
+    if !kind.has_backdrop() {
         return;
     }
     let screen = ctx.screen_rect();
@@ -26,9 +26,14 @@ pub fn paint(ctx: &egui::Context, kind: ThemeKind, radius: u8) {
         ThemeKind::NightSky => scene.night_sky(t, &mut shapes),
         ThemeKind::Hacker => scene.hacker(ctx, t, &mut shapes),
         ThemeKind::Synthwave => scene.synthwave(t, &mut shapes),
+        ThemeKind::Waves => scene.waves(t, &mut shapes),
+        ThemeKind::Paper => scene.paper(&mut shapes),
         _ => {}
     }
     painter.extend(shapes);
+    if !kind.animated() {
+        return;
+    }
     // slower while another app is in front
     let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
     ctx.request_repaint_after(if focused { FRAME } else { FRAME * 3 });
@@ -205,28 +210,20 @@ impl Scene {
         }
         out.push(Shape::mesh(stars));
 
-        // the sun: a yellow-to-pink disc cut by stripes that drift down
+        // the sun: a solid yellow-to-pink disc sinking into the horizon
         let sr = (r.width().min(r.height()) * 0.24).max(80.0);
         let center = pos2(r.center().x, horizon - sr * 0.42);
         let mut sun = Mesh::default();
         glow(&mut sun, center, sr * 2.0, rgb(0xFF2E88).gamma_multiply(0.45));
         let step = 2.0;
         let mut y = center.y - sr;
-        let shift = (t * 6.0) as f32;
         while y < horizon.min(center.y + sr) {
             let dy = (y + step / 2.0) - center.y;
             let half = (sr * sr - dy * dy).max(0.0).sqrt();
             let k = (y - (center.y - sr)) / (2.0 * sr);
-            // stripes only in the lower part, thicker toward the bottom
-            let below = dy / sr;
-            let band = 16.0;
-            let gap = if below > -0.05 { (below + 0.05) * 9.0 } else { 0.0 };
-            let phase = (y - center.y + shift).rem_euclid(band);
-            if phase >= gap {
-                let c = lerp(rgb(0xFFE45C), rgb(0xFF2975), k.clamp(0.0, 1.0));
-                let row = Rect::from_min_max(pos2(center.x - half, y), pos2(center.x + half, (y + step).min(horizon)));
-                gradient(&mut sun, row, c, c);
-            }
+            let c = lerp(rgb(0xFFE45C), rgb(0xFF2975), k.clamp(0.0, 1.0));
+            let row = Rect::from_min_max(pos2(center.x - half, y), pos2(center.x + half, (y + step).min(horizon)));
+            gradient(&mut sun, row, c, c);
             y += step;
         }
         out.push(Shape::mesh(sun));
@@ -254,6 +251,110 @@ impl Scene {
         // the horizon's glow line
         out.push(Shape::line_segment([pos2(inner.left(), horizon), pos2(inner.right(), horizon)], Stroke::new(2.0_f32, rgb(0xFF7AE0))));
     }
+}
+
+impl Scene {
+    // ---------- Paper ----------
+
+    /// A sheet of ruled school paper: pale blue lines, a red margin and
+    /// three punched holes down the left edge.
+    fn paper(&self, out: &mut Vec<Shape>) {
+        let r = self.rect;
+        let inner = self.inner();
+        self.base(rgb(0xFDFCF6), out);
+        let rule = Stroke::new(1.0_f32, rgb(0x8DB4E2));
+        let mut y = r.top() + 84.0;
+        while y < inner.bottom() {
+            out.push(Shape::line_segment([pos2(inner.left(), y), pos2(inner.right(), y)], rule));
+            y += 26.0;
+        }
+        let margin = rgb(0xE59A9A);
+        for dx in [74.0, 77.0] {
+            out.push(Shape::line_segment([pos2(r.left() + dx, inner.top()), pos2(r.left() + dx, inner.bottom())], Stroke::new(1.0_f32, margin)));
+        }
+        for k in [0.16, 0.5, 0.84] {
+            let c = pos2(r.left() + 32.0, r.top() + r.height() * k);
+            out.push(Shape::circle_filled(c, 11.0, rgb(0xE4E0D4)));
+            out.push(Shape::circle_stroke(c, 11.0, Stroke::new(1.0_f32, rgb(0xCFC9B9))));
+        }
+    }
+
+    // ---------- Waves ----------
+
+    /// Thin lines of blue and violet light flowing diagonally over deep
+    /// navy, bending slowly as they go.
+    fn waves(&self, t: f64, out: &mut Vec<Shape>) {
+        let r = self.rect;
+        let inner = self.inner();
+        self.base(rgb(0x020617), out);
+        let mut mesh = Mesh::default();
+        let mid = inner.top() + inner.height() * 0.5;
+        gradient(&mut mesh, Rect::from_x_y_ranges(inner.x_range(), inner.top()..=mid), rgb(0x01030D), rgb(0x06103A));
+        gradient(&mut mesh, Rect::from_x_y_ranges(inner.x_range(), mid..=inner.bottom()), rgb(0x06103A), rgb(0x030824));
+        out.push(Shape::mesh(mesh));
+
+        let (w, h) = (r.width(), r.height());
+        let t = t as f32;
+        let lines = 72;
+        let steps = 72;
+        let slant = w * 0.55;
+        let span = w + slant + 160.0;
+        let mut mesh = Mesh::default();
+        for i in 0..lines {
+            let x0 = r.left() - slant - 80.0 + span * i as f32 / lines as f32;
+            let at = |v: f32| {
+                // a flow field: neighbouring lines bend a little out of
+                // step, so they gather into bright folds and spread apart
+                let yy = v * (h + 60.0);
+                let bend = 95.0 * (yy * 0.0045 + x0 * 0.0048 + t * 0.30).sin() + 42.0 * (yy * 0.011 - x0 * 0.0085 - t * 0.22).sin() + 18.0 * (yy * 0.021 + x0 * 0.016 + t * 0.45).sin();
+                pos2(x0 + (1.0 - v) * slant + bend, r.top() - 30.0 + v * (h + 60.0))
+            };
+            let color = |p: Pos2, v: f32| {
+                let k = ((p.x - r.left()) / w).clamp(0.0, 1.0);
+                let base = lerp(rgb(0x8C4DFF), rgb(0x2FB6FF), k);
+                // brighter bands drift along the lines
+                let shine = 0.5 + 0.5 * (v * 4.0 + i as f32 * 0.21 - t * 0.6).sin();
+                base.gamma_multiply(0.35 + 0.65 * shine * shine)
+            };
+            let mut prev = at(0.0);
+            let mut prev_c = color(prev, 0.0);
+            for s in 1..=steps {
+                let v = s as f32 / steps as f32;
+                let p = at(v);
+                let c = color(p, v);
+                if (r.contains(prev) || r.contains(p)) && !self.in_corner(prev) && !self.in_corner(p) {
+                    segment(&mut mesh, prev, p, 1.3, prev_c, c);
+                }
+                prev = p;
+                prev_c = c;
+            }
+        }
+        out.push(Shape::mesh(mesh));
+        // soft light where the lines gather
+        let mut light = Mesh::default();
+        for (k, (fx, fy)) in [(0.35, 0.8), (0.75, 0.3), (0.05, 0.35)].into_iter().enumerate() {
+            let drift = 30.0 * (t * 0.2 + k as f32).sin();
+            glow(&mut light, pos2(r.left() + w * fx + drift, r.top() + h * fy), w.min(h) * 0.35, rgb(0x2C5BFF).gamma_multiply(0.18));
+        }
+        out.push(Shape::mesh(light));
+    }
+}
+
+/// A thin line from `a` to `b` whose color fades from `ca` to `cb`.
+fn segment(mesh: &mut Mesh, a: Pos2, b: Pos2, width: f32, ca: Color32, cb: Color32) {
+    let d = b - a;
+    let len = d.length();
+    if len < 0.01 {
+        return;
+    }
+    let n = vec2(-d.y, d.x) / len * (width / 2.0);
+    let i = mesh.vertices.len() as u32;
+    mesh.colored_vertex(a + n, ca);
+    mesh.colored_vertex(a - n, ca);
+    mesh.colored_vertex(b + n, cb);
+    mesh.colored_vertex(b - n, cb);
+    mesh.add_triangle(i, i + 1, i + 2);
+    mesh.add_triangle(i + 1, i + 2, i + 3);
 }
 
 /// A vertical gradient filling `rect`.
@@ -328,6 +429,6 @@ mod tests {
     #[test]
     fn only_the_moving_themes_are_animated() {
         let moving: Vec<_> = ThemeKind::ALL.into_iter().filter(|k| k.animated()).collect();
-        assert_eq!(moving, [ThemeKind::NightSky, ThemeKind::Hacker, ThemeKind::Synthwave]);
+        assert_eq!(moving, [ThemeKind::NightSky, ThemeKind::Hacker, ThemeKind::Synthwave, ThemeKind::Waves]);
     }
 }

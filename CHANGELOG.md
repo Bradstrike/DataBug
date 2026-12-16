@@ -6,6 +6,21 @@ Add a line under **Unreleased** in the same pull request as the change, in the s
 
 ## [Unreleased]
 
+### Added
+
+- Waves theme: lines of blue and violet light flowing over deep navy
+
+### Changed
+
+- The theme menu's *Fonts…* and *Customize colors…* are one item, *Fonts and colors…*, since both opened the same editor
+- Paper looks like a sheet of ruled school paper: blue lines, a red margin and punched holes
+- Synthwave's sun is solid, without stripes
+
+### Fixed
+
+- Clicking a row number in the results highlights the whole row instead of its first cell
+- Turning on the SSH tunnel in the connection dialog makes it taller instead of wider
+
 ## [0.34.0] - 2026-12-15
 
 ### Added
