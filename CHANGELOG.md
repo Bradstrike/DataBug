@@ -6,6 +6,8 @@ Add a line under **Unreleased** in the same pull request as the change, in the s
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-18
+
 ### Added
 
 - Install with Homebrew (`brew tap hayes-roach/databug https://github.com/hayes-roach/DataBug`, then `brew install --cask databug` on macOS or `brew install databug` on Linux) or Scoop (`scoop bucket add databug https://github.com/hayes-roach/DataBug`, then `scoop install databug/databug`); a WinGet package is prepared in `packaging/`, and every release updates them all
