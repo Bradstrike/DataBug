@@ -1,5 +1,6 @@
 //! `DATABUG_SHOT_SCENE=demo databug --screenshot <folder>`: plays a scripted
-//! tour (SQL with completion, Redis, CouchDB documents, the engine list) and
+//! tour (SQL with completion, Redis, CouchDB documents, the engine list,
+//! themes) and
 //! saves every frame as a JPEG in the folder, for turning into a video:
 //!
 //! ```sh
@@ -156,9 +157,15 @@ fn script() -> Vec<Step> {
         }),
         Hold(100),
         Do(|app, _| app.dialog = None),
-        // light theme
+        // a few themes, animated ones included
+        Do(|app, _| app.settings.theme = ThemeKind::Waves),
+        Hold(66),
+        Do(|app, _| app.settings.theme = ThemeKind::Synthwave),
+        Hold(66),
+        Do(|app, _| app.settings.theme = ThemeKind::Paper),
+        Hold(54),
         Do(|app, _| app.settings.theme = ThemeKind::Light),
-        Hold(72),
+        Hold(48),
         Do(|app, _| app.settings.theme = ThemeKind::Dark),
         Hold(24),
     ]
