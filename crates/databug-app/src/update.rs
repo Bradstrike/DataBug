@@ -269,7 +269,7 @@ fn detect_install_kind() -> InstallKind {
     if exe.components().any(|c| c.as_os_str() == "target") {
         return InstallKind::Manual("This is a build from source. Update it with `git pull` and `cargo build --release`.".into());
     }
-    if let Some(how) = package_manager(&exe, std::env::var_os("FLATPAK_ID").is_some()) {
+    if let Some(how) = package_manager(&exe) {
         return InstallKind::Manual(how.into());
     }
     if cfg!(target_os = "macos") {
@@ -297,11 +297,9 @@ fn detect_install_kind() -> InstallKind {
 
 /// How to update a copy that a package manager installed (it would undo an
 /// update DataBug made itself, or refuse to), or None.
-fn package_manager(exe: &Path, flatpak: bool) -> Option<&'static str> {
+fn package_manager(exe: &Path) -> Option<&'static str> {
     let path = exe.to_string_lossy().replace('\\', "/").to_lowercase();
-    if flatpak || path.starts_with("/app/") {
-        Some("DataBug was installed with Flatpak, so update it with `flatpak update` or your software center.")
-    } else if path.contains("/scoop/apps/") {
+    if path.contains("/scoop/apps/") {
         Some("DataBug was installed with Scoop, so update it with `scoop update databug`.")
     } else if path.contains("/cellar/databug/") || path.contains("/linuxbrew/") {
         Some("DataBug was installed with Homebrew, so update it with `brew upgrade databug`.")
@@ -818,14 +816,12 @@ mod tests {
 
     #[test]
     fn package_manager_installs_update_through_it() {
-        let pm = |p: &str, flatpak: bool| package_manager(Path::new(p), flatpak);
-        assert!(pm("/app/bin/databug", false).unwrap().contains("flatpak update"));
-        assert!(pm("/home/me/x/databug", true).unwrap().contains("Flatpak"));
-        assert!(pm(r"C:\Users\me\scoop\apps\databug\current\DataBug.exe", false).unwrap().contains("scoop update"));
-        assert!(pm("/home/linuxbrew/.linuxbrew/Cellar/databug/0.35.0/bin/databug", false).unwrap().contains("brew upgrade"));
-        assert!(pm("/usr/bin/databug", false).is_some());
-        assert!(pm("/home/me/.local/bin/databug", false).is_none());
-        assert!(pm("/Applications/DataBug.app/Contents/MacOS/databug", false).is_none());
+        let pm = |p: &str| package_manager(Path::new(p));
+        assert!(pm(r"C:\Users\me\scoop\apps\databug\current\DataBug.exe").unwrap().contains("scoop update"));
+        assert!(pm("/home/linuxbrew/.linuxbrew/Cellar/databug/0.35.0/bin/databug").unwrap().contains("brew upgrade"));
+        assert!(pm("/usr/bin/databug").is_some());
+        assert!(pm("/home/me/.local/bin/databug").is_none());
+        assert!(pm("/Applications/DataBug.app/Contents/MacOS/databug").is_none());
     }
 
     #[test]

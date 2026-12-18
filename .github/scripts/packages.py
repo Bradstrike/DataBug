@@ -5,8 +5,7 @@
 VERSION is the release (0.36.0), DATE its day (2026-12-20), COMMIT the
 tagged commit, and SHA256SUMS.txt the release's checksum file. Updates, in
 place: the Homebrew cask and formula (Casks/, Formula/), the Scoop manifest
-(bucket/), the WinGet manifests, the AUR PKGBUILD and .SRCINFO, and the
-Flatpak manifest and metainfo (packaging/).
+(bucket/) and the WinGet manifests (packaging/winget/).
 """
 
 import json
@@ -64,20 +63,6 @@ def main(version, date, commit, sums_file):
         (r"^ReleaseDate: .*", f"ReleaseDate: {date}"),
     ])
     sub("packaging/winget/HayesRoach.DataBug.locale.en-US.yaml", [(r"releases/tag/v\d+\.\d+\.\d+", f"releases/tag/{tag}")])
-
-    sub("packaging/aur/PKGBUILD", [(r"^pkgver=.*", f"pkgver={version}"), (r"^pkgrel=.*", "pkgrel=1"), (r"^sha256sums=\('.*'\)", f"sha256sums=('{linux}')")])
-    sub("packaging/aur/.SRCINFO", [
-        (r"^\tpkgver = .*", f"\tpkgver = {version}"),
-        (r"^\tpkgrel = .*", "\tpkgrel = 1"),
-        (r"DataBug-linux-x86_64-\d+\.\d+\.\d+\.tar\.gz", f"DataBug-linux-x86_64-{version}.tar.gz"),
-        (r"download/v\d+\.\d+\.\d+/", f"download/{tag}/"),
-        (r"^\tsha256sums = .*", f"\tsha256sums = {linux}"),
-    ])
-
-    sub("packaging/flatpak/io.github.hayes_roach.DataBug.yml", [(r"^        tag: .*", f"        tag: {tag}"), (r"^        commit: .*", f"        commit: {commit}")])
-    meta = "packaging/flatpak/io.github.hayes_roach.DataBug.metainfo.xml"
-    if f'version="{version}"' not in Path(meta).read_text():
-        sub(meta, [(r"^  <releases>\n", f'  <releases>\n    <release version="{version}" date="{date}">\n      <url type="details">https://github.com/hayes-roach/DataBug/releases/tag/{tag}</url>\n    </release>\n')])
 
 
 if __name__ == "__main__":

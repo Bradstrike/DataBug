@@ -22,7 +22,7 @@ DataBug's repository is its own Homebrew tap and Scoop bucket, so these work rig
 | **Homebrew**, Linux (x86_64) | the same `brew tap`, then `brew install databug` | `brew upgrade databug` |
 | **Scoop**, Windows | `scoop bucket add databug https://github.com/hayes-roach/DataBug`, then `scoop install databug/databug` | `scoop update databug` |
 
-Packages for WinGet (`HayesRoach.DataBug`), the AUR (`databug-bin`) and Flathub (`io.github.hayes_roach.DataBug`) are prepared in [`packaging/`](../packaging/README.md) and listed here once they are accepted. A copy installed by Scoop, Homebrew on Linux, Flatpak or a system package manager shows the update notice but leaves the update to that package manager.
+A WinGet package (`HayesRoach.DataBug`) is prepared in [`packaging/`](../packaging/README.md) and listed here once it is accepted. A copy installed by Scoop, Homebrew on Linux or a system package manager shows the update notice but leaves the update to that package manager.
 
 ## Updates
 
