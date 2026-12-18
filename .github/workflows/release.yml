@@ -269,27 +269,3 @@ jobs:
           done
           echo "::error::Couldn't push the updated manifests to main"
           exit 1
-
-  # Open the WinGet pull request for this version (HayesRoach.DataBug in
-  # microsoft/winget-pkgs). Needs the WINGET_TOKEN secret: a classic token
-  # with the public_repo scope from an account with a fork of winget-pkgs.
-  # The first version is submitted by hand (packaging/README.md). Skipped
-  # without the secret.
-  winget:
-    needs: publish
-    runs-on: windows-latest
-    steps:
-      - name: WinGet token is set
-        id: token
-        shell: bash
-        env:
-          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
-        run: |
-          if [ -n "$WINGET_TOKEN" ]; then echo "ok=1" >> "$GITHUB_OUTPUT"; else echo "No WINGET_TOKEN secret: skipping WinGet."; fi
-      - uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
-        if: steps.token.outputs.ok == '1'
-        with:
-          identifier: HayesRoach.DataBug
-          release-tag: ${{ env.TAG }}
-          installers-regex: '-setup\.exe$'
-          token: ${{ secrets.WINGET_TOKEN }}

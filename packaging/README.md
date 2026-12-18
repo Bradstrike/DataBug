@@ -11,7 +11,7 @@ python3 .github/scripts/packages.py 0.35.0 2026-12-16 "$(git rev-parse v0.35.0^{
 |---|---|---|
 | Homebrew tap (macOS cask, Linux formula) | `Casks/databug.rb`, `Formula/databug.rb` at the repository root | Live: this repository is the tap |
 | Scoop bucket | `bucket/databug.json` at the repository root | Live: this repository is the bucket |
-| WinGet | `packaging/winget/` | Submit the first version by hand, then the `winget` job opens each update |
+| WinGet | `packaging/winget/` | Submit each version by pull request to microsoft/winget-pkgs; the files here are kept up to date |
 
 Homebrew's main repositories (homebrew-core, homebrew-cask) and Scoop's Extras bucket take apps once they're well known (Homebrew asks for 75+ GitHub stars), so the tap and bucket here come first.
 
@@ -24,4 +24,4 @@ The first version goes in by pull request to [microsoft/winget-pkgs](https://git
 3. Optionally check them on Windows: `winget validate --manifest <folder>`, then `winget install --manifest <folder>`.
 4. Open the pull request; Microsoft's bots test the installer and a moderator merges it.
 
-From then on, add a `WINGET_TOKEN` secret (a classic GitHub token with the `public_repo` scope, from the account with the fork) and each release opens its WinGet pull request.
+Later versions go in the same way, from the updated files here, or with [Komac](https://github.com/russellbanks/Komac): `komac update HayesRoach.DataBug --version <version> --urls <setup.exe URL> --submit`.
