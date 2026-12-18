@@ -743,6 +743,8 @@ pub fn inspect(src: &str, catalog: Option<&Catalog>, dialect: Dialect) -> Vec<Di
     }
     // routines this script creates: not in the catalog yet, but not unknown
     let created = created_routines(src, dialect);
+    // tables and views it creates: later statements may use them
+    let created_rel = created_relations(src, dialect);
     for range in split_statements(src, dialect) {
         let stmt = &src[range.clone()];
         let base = range.start;
@@ -758,7 +760,7 @@ pub fn inspect(src: &str, catalog: Option<&Catalog>, dialect: Dialect) -> Vec<Di
         let creating = classify(stmt, dialect) == StatementKind::Ddl;
         for r in &refs {
             // another database (db.schema.table): its schema isn't loaded here
-            if r.is_cte || creating || r.database.is_some() {
+            if r.is_cte || creating || r.database.is_some() || created_rel.iter().any(|c| c.eq_ignore_ascii_case(&r.name)) {
                 continue;
             }
             if r.schema.as_deref().map(|s| cat.schema(s).is_none()).unwrap_or(false) {
@@ -949,9 +951,67 @@ fn created_routines(src: &str, dialect: Dialect) -> Vec<String> {
     out
 }
 
+/// Names of the tables and views `src` creates, without schema:
+/// `CREATE [OR REPLACE] [TEMP …] TABLE | VIEW | MATERIALIZED VIEW [IF NOT EXISTS] name`
+/// and `SELECT … INTO name`.
+fn created_relations(src: &str, dialect: Dialect) -> Vec<String> {
+    let mut out = Vec::new();
+    for range in split_statements(src, dialect) {
+        let stmt = &src[range];
+        let toks = significant(&tokenize(stmt, dialect));
+        let word = |t: &Token| t.text(stmt).to_ascii_uppercase();
+        let first = toks.first().map(&word).unwrap_or_default();
+        // where the name starts
+        let start = if first == "CREATE" {
+            toks.iter().position(|t| matches!(word(t).as_str(), "TABLE" | "VIEW")).map(|i| i + 1)
+        } else if first == "SELECT" {
+            toks.iter().position(|t| word(t) == "INTO").map(|i| i + 1)
+        } else {
+            None
+        };
+        let Some(mut j) = start else { continue };
+        if toks.get(j).is_some_and(|t| word(t) == "IF") {
+            j += 3; // IF NOT EXISTS
+        }
+        // the name: the last part of schema.name
+        let mut last = None;
+        while let Some(n) = toks.get(j).filter(|n| n.is_name()) {
+            last = Some(unquote(n.text(stmt)));
+            if toks.get(j + 1).is_some_and(|x| x.is_punct(stmt, ".")) {
+                j += 2;
+            } else {
+                break;
+            }
+        }
+        out.extend(last);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tables_being_created_are_not_unknown() {
+        use databug_core::{SchemaInfo, TableInfo};
+        for (d, schema) in [(Dialect::Postgres, "public"), (Dialect::MsSql, "dbo"), (Dialect::MySql, "public"), (Dialect::Sqlite, "main")] {
+            let cat = Catalog { vocabulary: None, default_schema: schema.into(), introspected_at: 1, schemas: vec![SchemaInfo { name: schema.into(), tables: vec![TableInfo::new("orders", ObjectKind::Table)], objects: vec![] }] };
+            let errs = |sql: &str| inspect(sql, Some(&cat), d).into_iter().filter(|x| x.severity == Severity::Error).map(|x| sql[x.range].to_string()).collect::<Vec<_>>();
+            for sql in [
+                "CREATE TABLE widgets (id int, order_id int REFERENCES orders(id));\nINSERT INTO widgets (id) VALUES (1);\nSELECT w.id FROM widgets w;",
+                "create table if not exists Widgets (id int);\nselect * from widgets",
+                &format!("CREATE TABLE {schema}.widgets (id int);\nSELECT * FROM {schema}.widgets"),
+                "CREATE TEMPORARY TABLE scratch AS SELECT * FROM orders;\nSELECT * FROM scratch",
+                "CREATE VIEW recent AS SELECT * FROM orders;\nSELECT * FROM recent",
+                "SELECT * INTO orders_copy FROM orders;\nSELECT * FROM orders_copy",
+            ] {
+                assert!(errs(sql).is_empty(), "{d:?}: {sql} -> {:?}", errs(sql));
+            }
+            // a table the script doesn't create is still unknown
+            assert_eq!(errs("CREATE TABLE widgets (id int);\nSELECT * FROM gadgets"), vec!["gadgets"], "{d:?}");
+        }
+    }
 
     #[test]
     fn routines_being_created_are_not_unknown() {
