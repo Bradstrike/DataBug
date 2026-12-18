@@ -1,0 +1,32 @@
+# Maintainer: Hayes Roach <54288270+hayes-roach@users.noreply.github.com>
+# AUR package databug-bin: the prebuilt Linux release. The release workflow
+# updates pkgver and the checksum (.github/scripts/packages.py) and, when the
+# AUR_SSH_PRIVATE_KEY secret is set, pushes this folder to the AUR.
+pkgname=databug-bin
+pkgver=0.35.0
+pkgrel=1
+pkgdesc="Fast, native database client for SQL and NoSQL"
+arch=('x86_64')
+url="https://github.com/hayes-roach/DataBug"
+license=('Apache-2.0')
+depends=('gcc-libs' 'glibc' 'hicolor-icon-theme' 'krb5' 'libgl' 'libxkbcommon')
+optdepends=('libx11: X11 sessions'
+            'libxcursor: X11 sessions'
+            'libxi: X11 sessions'
+            'libxrandr: X11 sessions'
+            'libxkbcommon-x11: X11 sessions'
+            'wayland: Wayland sessions'
+            'xdg-desktop-portal: file open and save dialogs')
+provides=('databug')
+conflicts=('databug')
+source=("DataBug-linux-x86_64-${pkgver}.tar.gz::${url}/releases/download/v${pkgver}/DataBug-linux-x86_64.tar.gz")
+sha256sums=('ad647844f8a6071766ecbff1f6222623bd12ccf113af3f2701937316b759789e')
+
+package() {
+  cd DataBug
+  install -Dm755 databug "${pkgdir}/usr/bin/databug"
+  install -Dm644 databug.desktop "${pkgdir}/usr/share/applications/databug.desktop"
+  install -Dm644 databug.png "${pkgdir}/usr/share/icons/hicolor/256x256/apps/databug.png"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 NOTICE "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
+}

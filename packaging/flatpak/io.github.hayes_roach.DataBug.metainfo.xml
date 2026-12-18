@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.hayes_roach.DataBug</id>
+  <name>DataBug</name>
+  <summary>Fast, native database client for SQL and NoSQL</summary>
+  <developer id="io.github.hayes_roach">
+    <name>Hayes Roach</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <description>
+    <p>DataBug is a free, open-source desktop database client. It starts fast, stays light on memory and works the same way across databases.</p>
+    <p>It connects to PostgreSQL, MySQL and MariaDB, SQL Server, SQLite, Oracle, IBM Db2, H2, MongoDB, CouchDB, Redis, Cassandra, ClickHouse, DuckDB, CockroachDB, TimescaleDB, QuestDB, InfluxDB and Spark SQL.</p>
+    <ul>
+      <li>A query console with completion from the live schema, go to definition and formatting</li>
+      <li>An editable results grid with transactional saves, range selection and export</li>
+      <li>A schema explorer, ER diagrams and schema comparison</li>
+      <li>SSH tunnels and TLS, with passwords kept in the system keyring</li>
+      <li>Themes, including animated ones</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.hayes_roach.DataBug.desktop</launchable>
+  <url type="homepage">https://hayes-roach.github.io/DataBug/</url>
+  <url type="bugtracker">https://github.com/hayes-roach/DataBug/issues</url>
+  <url type="vcs-browser">https://github.com/hayes-roach/DataBug</url>
+  <url type="donation">https://ko-fi.com/hroach</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>The SQL editor completing columns from the live schema</caption>
+      <image>https://raw.githubusercontent.com/hayes-roach/DataBug/main/docs/screenshot-editor.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>CouchDB documents with an attachment preview</caption>
+      <image>https://raw.githubusercontent.com/hayes-roach/DataBug/main/docs/screenshot-documents.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A Redis query console completing hash fields</caption>
+      <image>https://raw.githubusercontent.com/hayes-roach/DataBug/main/docs/screenshot-redis.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>An ER diagram</caption>
+      <image>https://raw.githubusercontent.com/hayes-roach/DataBug/main/docs/screenshot-er.png</image>
+    </screenshot>
+  </screenshots>
+  <categories>
+    <category>Development</category>
+    <category>Database</category>
+  </categories>
+  <keywords>
+    <keyword>database</keyword>
+    <keyword>sql</keyword>
+    <keyword>postgresql</keyword>
+    <keyword>mysql</keyword>
+    <keyword>sqlite</keyword>
+    <keyword>mongodb</keyword>
+    <keyword>redis</keyword>
+  </keywords>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+  <releases>
+    <release version="0.35.0" date="2026-12-16">
+      <url type="details">https://github.com/hayes-roach/DataBug/releases/tag/v0.35.0</url>
+    </release>
+  </releases>
+</component>

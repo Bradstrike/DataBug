@@ -6,6 +6,11 @@ Add a line under **Unreleased** in the same pull request as the change, in the s
 
 ## [Unreleased]
 
+### Added
+
+- Install with Homebrew (`brew tap hayes-roach/databug https://github.com/hayes-roach/DataBug`, then `brew install --cask databug` on macOS or `brew install databug` on Linux) or Scoop (`scoop bucket add databug https://github.com/hayes-roach/DataBug`, then `scoop install databug/databug`); WinGet, AUR and Flathub packages are prepared in `packaging/`, and every release updates them all
+- A copy installed by Scoop, Homebrew on Linux, Flatpak or a system package manager leaves updates to that package manager
+
 ## [0.35.0] - 2026-12-16
 
 ### Added

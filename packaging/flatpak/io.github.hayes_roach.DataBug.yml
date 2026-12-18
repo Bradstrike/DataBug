@@ -1,0 +1,47 @@
+# Flatpak manifest for Flathub, built from source. Before building, generate
+# cargo-sources.json next to this file (see packaging/flatpak/README.md).
+# The release workflow updates the tag and commit (.github/scripts/packages.py).
+id: io.github.hayes_roach.DataBug
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: databug
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # SSH tunnels can sign in with the keys in your SSH agent
+  - --socket=ssh-auth
+  # saved passwords go to the system keyring (Secret Service)
+  - --talk-name=org.freedesktop.secrets
+  # SQLite and DuckDB database files, .sql files and exports in your home folder
+  - --filesystem=home
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/databug/cargo
+    CARGO_NET_OFFLINE: 'true'
+modules:
+  - name: databug
+    buildsystem: simple
+    build-commands:
+      - cargo --offline fetch --manifest-path Cargo.toml --verbose
+      - cargo --offline build --release --locked -p databug
+      - install -Dm755 target/release/databug /app/bin/databug
+      - install -Dm644 packaging/linux/databug.desktop /app/share/applications/io.github.hayes_roach.DataBug.desktop
+      - desktop-file-edit --set-icon=io.github.hayes_roach.DataBug /app/share/applications/io.github.hayes_roach.DataBug.desktop
+      - install -Dm644 crates/databug-app/assets/icon/icon.svg /app/share/icons/hicolor/scalable/apps/io.github.hayes_roach.DataBug.svg
+      - install -Dm644 io.github.hayes_roach.DataBug.metainfo.xml /app/share/metainfo/io.github.hayes_roach.DataBug.metainfo.xml
+    sources:
+      - type: git
+        url: https://github.com/hayes-roach/DataBug.git
+        tag: v0.35.0
+        commit: d08bd3177d4d831f40c3d89a3b155bb5c10c7884
+      - cargo-sources.json
+      # kept next to this manifest, so a release from before it existed still builds
+      - type: file
+        path: io.github.hayes_roach.DataBug.metainfo.xml

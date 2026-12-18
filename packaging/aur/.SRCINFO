@@ -1,0 +1,26 @@
+pkgbase = databug-bin
+	pkgdesc = Fast, native database client for SQL and NoSQL
+	pkgver = 0.35.0
+	pkgrel = 1
+	url = https://github.com/hayes-roach/DataBug
+	arch = x86_64
+	license = Apache-2.0
+	depends = gcc-libs
+	depends = glibc
+	depends = hicolor-icon-theme
+	depends = krb5
+	depends = libgl
+	depends = libxkbcommon
+	optdepends = libx11: X11 sessions
+	optdepends = libxcursor: X11 sessions
+	optdepends = libxi: X11 sessions
+	optdepends = libxrandr: X11 sessions
+	optdepends = libxkbcommon-x11: X11 sessions
+	optdepends = wayland: Wayland sessions
+	optdepends = xdg-desktop-portal: file open and save dialogs
+	provides = databug
+	conflicts = databug
+	source = DataBug-linux-x86_64-0.35.0.tar.gz::https://github.com/hayes-roach/DataBug/releases/download/v0.35.0/DataBug-linux-x86_64.tar.gz
+	sha256sums = ad647844f8a6071766ecbff1f6222623bd12ccf113af3f2701937316b759789e
+
+pkgname = databug-bin

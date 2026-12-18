@@ -12,6 +12,18 @@ Download the installers from the [latest release](https://github.com/hayes-roach
 
 The macOS app is signed with an Apple Developer ID and notarized by Apple, so it opens without a Gatekeeper warning. Every version has the same identity: passwords DataBug saves belong to it in your keychain, so macOS doesn't ask for your login password to read them, after updates too. A password saved by a much older build may ask once (choose **Always Allow**); DataBug then saves it again as its own and it won't ask again. The Windows installer isn't signed with a paid Microsoft certificate yet, so SmartScreen may show "Windows protected your PC": click *More info* → *Run anyway*.
 
+## Package managers
+
+DataBug's repository is its own Homebrew tap and Scoop bucket, so these work right away:
+
+| Package manager | Install | Update |
+|---|---|---|
+| **Homebrew**, macOS | `brew tap hayes-roach/databug https://github.com/hayes-roach/DataBug`, then `brew install --cask databug` | DataBug updates itself, or `brew upgrade --cask databug` |
+| **Homebrew**, Linux (x86_64) | the same `brew tap`, then `brew install databug` | `brew upgrade databug` |
+| **Scoop**, Windows | `scoop bucket add databug https://github.com/hayes-roach/DataBug`, then `scoop install databug/databug` | `scoop update databug` |
+
+Packages for WinGet (`HayesRoach.DataBug`), the AUR (`databug-bin`) and Flathub (`io.github.hayes_roach.DataBug`) are prepared in [`packaging/`](../packaging/README.md) and listed here once they are accepted. A copy installed by Scoop, Homebrew on Linux, Flatpak or a system package manager shows the update notice but leaves the update to that package manager.
+
 ## Updates
 
 DataBug checks GitHub for a newer release when it starts (at most every 6 hours) and once a day while it's open. When one is out, an **Update to X.Y.Z** button appears in the toolbar. Nothing changes until you click it:
