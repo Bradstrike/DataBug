@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 PackageIdentifier: HayesRoach.DataBug
-PackageVersion: 0.36.0
+PackageVersion: 0.37.0
 InstallerType: inno
 UpgradeBehavior: install
 ProductCode: '{6F0C1D8E-3B7A-4E52-9C1D-DA7ABA6B0001}_is1'
@@ -8,14 +8,14 @@ ReleaseDate: 2026-12-19
 Installers:
 - Architecture: x64
   Scope: user
-  InstallerUrl: https://github.com/hayes-roach/DataBug/releases/download/v0.36.0/DataBug-windows-x86_64-setup.exe
-  InstallerSha256: 1FCF137052DE64F99AB65DDC471EA9EC77703F3EF2C249140CFA15524F66B17C
+  InstallerUrl: https://github.com/hayes-roach/DataBug/releases/download/v0.37.0/DataBug-windows-x86_64-setup.exe
+  InstallerSha256: 043341AB49D441CF4120501B29790FD23803788378D9CA6A1E95C99FF7C2D3EA
   InstallerSwitches:
     Custom: /CURRENTUSER
 - Architecture: x64
   Scope: machine
-  InstallerUrl: https://github.com/hayes-roach/DataBug/releases/download/v0.36.0/DataBug-windows-x86_64-setup.exe
-  InstallerSha256: 1FCF137052DE64F99AB65DDC471EA9EC77703F3EF2C249140CFA15524F66B17C
+  InstallerUrl: https://github.com/hayes-roach/DataBug/releases/download/v0.37.0/DataBug-windows-x86_64-setup.exe
+  InstallerSha256: 043341AB49D441CF4120501B29790FD23803788378D9CA6A1E95C99FF7C2D3EA
   InstallerSwitches:
     Custom: /ALLUSERS
 ManifestType: installer

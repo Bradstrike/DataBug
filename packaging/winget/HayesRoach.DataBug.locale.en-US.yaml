@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 PackageIdentifier: HayesRoach.DataBug
-PackageVersion: 0.36.0
+PackageVersion: 0.37.0
 PackageLocale: en-US
 Publisher: Hayes Roach
 PublisherUrl: https://github.com/hayes-roach
@@ -23,6 +23,6 @@ Tags:
 - sql-server
 - mongodb
 - redis
-ReleaseNotesUrl: https://github.com/hayes-roach/DataBug/releases/tag/v0.36.0
+ReleaseNotesUrl: https://github.com/hayes-roach/DataBug/releases/tag/v0.37.0
 ManifestType: defaultLocale
 ManifestVersion: 1.28.0
