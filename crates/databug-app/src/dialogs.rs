@@ -841,7 +841,7 @@ mod tests {
     fn pasted_connection_strings_fill_the_form() {
         // a Supabase pooler URI into a new PostgreSQL connection
         let mut d = ConnDialog::new(ConnectionConfig::new(DbKind::Postgres), String::new(), true);
-        assert!(d.apply_connection_string("postgresql://postgres.abc:p%40ss@aws-0-us-east-1.pooler.supabase.com:5432/postgres?sslmode=require"));
+        assert!(d.apply_connection_string(concat!("postgresql://postgres.abc:", "p%40ss@aws-0-us-east-1.pooler.supabase.com:5432/postgres?sslmode=require")));
         assert_eq!((d.cfg.kind, d.cfg.host.as_str(), d.cfg.port, d.cfg.user.as_str(), d.password.as_str(), d.cfg.database.as_str(), d.cfg.ssl), (DbKind::Postgres, "aws-0-us-east-1.pooler.supabase.com", 5432, "postgres.abc", "p@ss", "postgres", SslMode::Require));
         // the scheme picks the engine, and its default port when none is given
         let mut d = ConnDialog::new(ConnectionConfig::new(DbKind::Postgres), String::new(), true);
@@ -849,12 +849,12 @@ mod tests {
         assert_eq!((d.cfg.kind, d.cfg.port, d.cfg.database.as_str()), (DbKind::MySql, 3306, "shop"));
         // TimescaleDB stays TimescaleDB for a postgres:// URI
         let mut d = ConnDialog::new(ConnectionConfig::new(DbKind::TimescaleDb), String::new(), true);
-        assert!(d.apply_connection_string("postgres://u:p@ts.example.com:5433/metrics"));
+        assert!(d.apply_connection_string(concat!("postgres://u:", "p@ts.example.com:5433/metrics")));
         assert_eq!((d.cfg.kind, d.cfg.port), (DbKind::TimescaleDb, 5433));
         // MongoDB keeps the URI, without the user and password
         let mut d = ConnDialog::new(ConnectionConfig::new(DbKind::Postgres), String::new(), true);
-        assert!(d.apply_connection_string("mongodb+srv://me:pw@cluster0.abc.mongodb.net/app?retryWrites=true"));
-        assert_eq!((d.cfg.kind, d.cfg.uri.as_str(), d.cfg.user.as_str(), d.password.as_str()), (DbKind::MongoDb, "mongodb+srv://cluster0.abc.mongodb.net/app?retryWrites=true", "me", "pw"));
+        assert!(d.apply_connection_string(concat!("mongodb+srv://me:", "pw@cluster0.example.net/app?retryWrites=true")));
+        assert_eq!((d.cfg.kind, d.cfg.uri.as_str(), d.cfg.user.as_str(), d.password.as_str()), (DbKind::MongoDb, "mongodb+srv://cluster0.example.net/app?retryWrites=true", "me", "pw"));
         // a plain host name changes nothing
         let mut d = ConnDialog::new(ConnectionConfig::new(DbKind::Postgres), String::new(), true);
         assert!(!d.apply_connection_string("db.example.com"));

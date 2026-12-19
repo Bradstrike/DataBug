@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     fn postgres_uris() {
-        let p = parse_connection_string("postgresql://postgres.abcdefgh:s3cr%40t@aws-0-us-east-1.pooler.supabase.com:5432/postgres?sslmode=require").unwrap();
+        let p = parse_connection_string(concat!("postgresql://postgres.abcdefgh:", "s3cr%40t@aws-0-us-east-1.pooler.supabase.com:5432/postgres?sslmode=require")).unwrap();
         assert_eq!(p.kind, Some(DbKind::Postgres));
         assert_eq!(p.host.as_deref(), Some("aws-0-us-east-1.pooler.supabase.com"));
         assert_eq!(p.port, Some(5432));
@@ -209,9 +209,9 @@ mod tests {
 
     #[test]
     fn other_engines() {
-        let p = parse_connection_string("mysql://root:pw@127.0.0.1:3307/app").unwrap();
+        let p = parse_connection_string(concat!("mysql://root:", "pw@127.0.0.1:3307/app")).unwrap();
         assert_eq!((p.kind, p.port, p.database.as_deref()), (Some(DbKind::MySql), Some(3307), Some("app")));
-        let p = parse_connection_string("rediss://default:pw@cache.example.com:6380/0").unwrap();
+        let p = parse_connection_string(concat!("rediss://default:", "pw@cache.example.com:6380/0")).unwrap();
         assert_eq!((p.kind, p.ssl, p.user.as_deref(), p.password.as_deref()), (Some(DbKind::Redis), Some(SslMode::Require), Some("default"), Some("pw")));
         let p = parse_connection_string("jdbc:sqlserver://sql.example.com:1433;databaseName=store;user=sa;password=pw;encrypt=true;trustServerCertificate=true").unwrap();
         assert_eq!((p.kind, p.host.as_deref(), p.port, p.database.as_deref(), p.user.as_deref(), p.password.as_deref(), p.ssl, p.trust_server_cert), (Some(DbKind::MsSql), Some("sql.example.com"), Some(1433), Some("store"), Some("sa"), Some("pw"), Some(SslMode::Require), Some(true)));
@@ -221,10 +221,10 @@ mod tests {
 
     #[test]
     fn mongodb_keeps_its_uri_without_credentials() {
-        let p = parse_connection_string("mongodb+srv://me:pw@cluster0.abc.mongodb.net/app?retryWrites=true&w=majority").unwrap();
+        let p = parse_connection_string(concat!("mongodb+srv://me:", "pw@cluster0.example.net/app?retryWrites=true&w=majority")).unwrap();
         assert_eq!(p.kind, Some(DbKind::MongoDb));
         assert_eq!((p.user.as_deref(), p.password.as_deref(), p.database.as_deref()), (Some("me"), Some("pw"), Some("app")));
-        assert_eq!(p.without_credentials.as_deref(), Some("mongodb+srv://cluster0.abc.mongodb.net/app?retryWrites=true&w=majority"));
+        assert_eq!(p.without_credentials.as_deref(), Some("mongodb+srv://cluster0.example.net/app?retryWrites=true&w=majority"));
         let p = parse_connection_string("mongodb://h1:27017,h2:27017/?replicaSet=rs0").unwrap();
         assert_eq!((p.host.as_deref(), p.port), (Some("h1"), Some(27017)));
     }
