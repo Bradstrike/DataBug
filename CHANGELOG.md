@@ -6,6 +6,10 @@ Add a line under **Unreleased** in the same pull request as the change, in the s
 
 ## [Unreleased]
 
+### Added
+
+- Paste a connection URI, JDBC URL or SQL Server connection string into the connection dialog's Host field to fill in the engine, host, port, user, password, database and SSL
+
 ## [0.36.0] - 2026-12-18
 
 ### Added

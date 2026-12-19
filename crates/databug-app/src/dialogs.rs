@@ -58,6 +58,47 @@ impl ConnDialog {
         self.test = None;
     }
 
+    /// Fill the form from a pasted connection string (a URI, a JDBC URL or
+    /// SQL Server's `Server=…;Database=…`). Returns false if it isn't one,
+    /// leaving the form as it was.
+    pub fn apply_connection_string(&mut self, text: &str) -> bool {
+        let Some(u) = databug_core::conn_uri::parse_connection_string(text) else { return false };
+        if let Some(kind) = u.kind {
+            // a postgres:// URI also suits the engines that speak its protocol
+            let pg_wire = matches!(self.cfg.kind, DbKind::TimescaleDb | DbKind::CockroachDb | DbKind::QuestDb | DbKind::H2);
+            if !(kind == DbKind::Postgres && pg_wire) && databug_drivers::available().contains(&kind) {
+                self.select_kind(kind);
+            }
+        }
+        let kind = self.cfg.kind;
+        if uri_hint(kind).is_some() && kind != DbKind::Oracle && (kind == DbKind::MongoDb || !self.cfg.uri.is_empty()) {
+            if let Some(uri) = &u.without_credentials {
+                self.cfg.uri = uri.clone();
+            }
+        }
+        if let Some(h) = u.host {
+            self.cfg.host = h;
+            self.cfg.port = u.port.unwrap_or(kind.default_port());
+        }
+        if let Some(user) = u.user {
+            self.cfg.user = user;
+        }
+        if let Some(pw) = u.password {
+            self.password = pw;
+        }
+        if let Some(db) = u.database {
+            self.cfg.database = db;
+        }
+        if let Some(ssl) = u.ssl {
+            self.cfg.ssl = if tls_on_or_off(kind) && ssl == SslMode::Prefer { SslMode::Disable } else { ssl };
+        }
+        if let Some(trust) = u.trust_server_cert {
+            self.cfg.trust_server_cert = trust;
+        }
+        self.test = None;
+        true
+    }
+
     pub fn show(&mut self, ctx: &egui::Context, p: &Palette, rt: &tokio::runtime::Handle, logos: &crate::icons::Logos) -> DialogOutcome {
         let mut outcome = DialogOutcome::Open;
         if let Some(rx) = &self.test_rx {
@@ -120,19 +161,31 @@ impl ConnDialog {
                         kind => {
                             if let Some(hint) = uri_hint(kind) {
                                 field(ui, if kind == DbKind::Oracle { "TNS / descriptor" } else { "URI" });
-                                input(ui, p, egui::TextEdit::singleline(&mut self.cfg.uri).id_salt("conn-uri").hint_text(hint), 380.0);
+                                let r = input(ui, p, egui::TextEdit::singleline(&mut self.cfg.uri).id_salt("conn-uri").hint_text(hint), 380.0);
+                                // a pasted URI with a user and password: move them to their fields
+                                if r.changed() && kind != DbKind::Oracle && self.cfg.uri.contains('@') {
+                                    let uri = self.cfg.uri.clone();
+                                    self.apply_connection_string(&uri);
+                                }
                                 ui.end_row();
                             }
                             if uri_hint(kind).is_none() || self.cfg.uri.is_empty() {
                                 field(ui, "Host");
+                                let mut pasted = None;
                                 field_row(ui, |ui| {
-                                    input(ui, p, egui::TextEdit::singleline(&mut self.cfg.host).id_salt("conn-host").hint_text("localhost"), 260.0);
+                                    let r = input(ui, p, egui::TextEdit::singleline(&mut self.cfg.host).id_salt("conn-host").hint_text("localhost, or paste a connection URI"), 260.0);
+                                    if r.changed() && databug_core::conn_uri::looks_like_connection_string(&self.cfg.host) {
+                                        pasted = Some(self.cfg.host.clone());
+                                    }
                                     ui.add_space(16.0);
                                     ui.label(RichText::new("Port").color(p.muted));
                                     ui.add_space(8.0);
                                     port_input(ui, p, "conn-port", &mut self.cfg.port);
                                 });
                                 ui.end_row();
+                                if let Some(text) = pasted {
+                                    self.apply_connection_string(&text);
+                                }
                             }
                             let auth = if kind == DbKind::MsSql { self.cfg.ms_auth } else { MsAuth::SqlServer };
                             if kind == DbKind::MsSql {
@@ -783,6 +836,30 @@ fn note(ui: &mut egui::Ui, p: &Palette, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pasted_connection_strings_fill_the_form() {
+        // a Supabase pooler URI into a new PostgreSQL connection
+        let mut d = ConnDialog::new(ConnectionConfig::new(DbKind::Postgres), String::new(), true);
+        assert!(d.apply_connection_string("postgresql://postgres.abc:p%40ss@aws-0-us-east-1.pooler.supabase.com:5432/postgres?sslmode=require"));
+        assert_eq!((d.cfg.kind, d.cfg.host.as_str(), d.cfg.port, d.cfg.user.as_str(), d.password.as_str(), d.cfg.database.as_str(), d.cfg.ssl), (DbKind::Postgres, "aws-0-us-east-1.pooler.supabase.com", 5432, "postgres.abc", "p@ss", "postgres", SslMode::Require));
+        // the scheme picks the engine, and its default port when none is given
+        let mut d = ConnDialog::new(ConnectionConfig::new(DbKind::Postgres), String::new(), true);
+        assert!(d.apply_connection_string("mysql://root@db.local/shop"));
+        assert_eq!((d.cfg.kind, d.cfg.port, d.cfg.database.as_str()), (DbKind::MySql, 3306, "shop"));
+        // TimescaleDB stays TimescaleDB for a postgres:// URI
+        let mut d = ConnDialog::new(ConnectionConfig::new(DbKind::TimescaleDb), String::new(), true);
+        assert!(d.apply_connection_string("postgres://u:p@ts.example.com:5433/metrics"));
+        assert_eq!((d.cfg.kind, d.cfg.port), (DbKind::TimescaleDb, 5433));
+        // MongoDB keeps the URI, without the user and password
+        let mut d = ConnDialog::new(ConnectionConfig::new(DbKind::Postgres), String::new(), true);
+        assert!(d.apply_connection_string("mongodb+srv://me:pw@cluster0.abc.mongodb.net/app?retryWrites=true"));
+        assert_eq!((d.cfg.kind, d.cfg.uri.as_str(), d.cfg.user.as_str(), d.password.as_str()), (DbKind::MongoDb, "mongodb+srv://cluster0.abc.mongodb.net/app?retryWrites=true", "me", "pw"));
+        // a plain host name changes nothing
+        let mut d = ConnDialog::new(ConnectionConfig::new(DbKind::Postgres), String::new(), true);
+        assert!(!d.apply_connection_string("db.example.com"));
+        assert_eq!(d.cfg.kind, DbKind::Postgres);
+    }
 
     fn run_ports(ctx: &egui::Context, db_port: &mut u16, ssh_port: &mut u16, events: Vec<egui::Event>) -> (egui::Id, egui::Id, egui::Id, egui::Id) {
         let p = &crate::theme::DARK;

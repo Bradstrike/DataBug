@@ -3,6 +3,7 @@
 
 pub mod catalog;
 pub mod config;
+pub mod conn_uri;
 pub mod plan;
 pub mod result;
 
