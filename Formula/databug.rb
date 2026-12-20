@@ -6,9 +6,9 @@
 class Databug < Formula
   desc "Fast, native database client for SQL and NoSQL"
   homepage "https://hayes-roach.github.io/DataBug/"
-  url "https://github.com/hayes-roach/DataBug/releases/download/v0.37.0/DataBug-linux-x86_64.tar.gz"
-  version "0.37.0"
-  sha256 "b4fb661ec33ccf31668db19c6800636d9434865fa0e5f5b732da1cb06c292fdc"
+  url "https://github.com/hayes-roach/DataBug/releases/download/v0.37.1/DataBug-linux-x86_64.tar.gz"
+  version "0.37.1"
+  sha256 "e3dd64bdf59d978c7572a3c0adda4f4a8553c7fe473582127bd6dbf87a9e848b"
   license "Apache-2.0"
 
   livecheck do

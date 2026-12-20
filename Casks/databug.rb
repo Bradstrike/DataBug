@@ -3,8 +3,8 @@
 # after `brew tap hayes-roach/databug https://github.com/hayes-roach/DataBug`.
 # The release workflow updates the version and checksum (.github/scripts/packages.py).
 cask "databug" do
-  version "0.37.0"
-  sha256 "0ec7574ebc196cd4f70e9fbaae12fabc02e0321a72f4e042b9f7366fe0e4ab69"
+  version "0.37.1"
+  sha256 "331ddde3254436bd46a628eec9b5f652dd52278ed16f93fcd1f667bdb4ea0d3f"
 
   url "https://github.com/hayes-roach/DataBug/releases/download/v#{version}/DataBug-macos-universal.dmg"
   name "DataBug"
