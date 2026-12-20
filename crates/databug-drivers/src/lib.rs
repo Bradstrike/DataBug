@@ -40,8 +40,6 @@ mod clickhouse;
 mod redis_conn;
 #[cfg(feature = "ssh")]
 mod ssh;
-#[cfg(feature = "ssh")]
-pub use ssh::set_known_hosts_file;
 #[cfg(feature = "oracle")]
 mod oracle;
 #[cfg(any(feature = "db2", feature = "spark"))]
@@ -207,6 +205,15 @@ pub fn set_runtime_dir(dir: std::path::PathBuf) {
     duck_lib::set_runtime_dir(dir);
     #[cfg(not(feature = "duckdb"))]
     let _ = dir;
+}
+
+/// Where SSH host keys DataBug trusts on first use are kept (known_hosts
+/// format); the app passes its config folder at startup.
+pub fn set_known_hosts_file(path: std::path::PathBuf) {
+    #[cfg(feature = "ssh")]
+    ssh::set_known_hosts_file(path);
+    #[cfg(not(feature = "ssh"))]
+    let _ = path;
 }
 
 /// The DuckDB download for this platform, or `None` when this build has no
