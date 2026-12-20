@@ -167,6 +167,8 @@ pub struct Editor {
     /// A quote was inserted when a dead quote key was released; the next key
     /// must use its plain character instead of the composed accent.
     pending_quote: bool,
+    /// Insert the matching closing quote when a quote is typed, cursor between.
+    auto_close_quotes: bool,
     undo_stack: Vec<UndoEntry>,
     redo_stack: Vec<UndoEntry>,
     last_typing_undo: Option<std::time::Instant>,
@@ -326,6 +328,7 @@ impl Editor {
             literal_quotes: false,
             quote_down: None,
             pending_quote: false,
+            auto_close_quotes: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             last_typing_undo: None,
@@ -399,6 +402,13 @@ impl Editor {
             self.quote_down = None;
             self.pending_quote = false;
         }
+    }
+
+    /// Settings → *Auto-close quotes*: typing `'`, `"` or `` ` `` inserts the
+    /// matching closing quote with the cursor between them, and typing the same
+    /// quote before a closing one skips over it.
+    pub fn set_auto_close_quotes(&mut self, on: bool) {
+        self.auto_close_quotes = on;
     }
 
     pub fn schema(&self) -> Option<&str> {
@@ -1267,29 +1277,60 @@ impl Editor {
             if changed {
                 if let Some((prev_text, prev_cursor, prev_sel)) = before_edit {
                     if prev_text != self.text {
-                        let delta = (self.text.len() as isize - prev_text.len() as isize).unsigned_abs();
-                        let newline_change = self.text.matches('\n').count() != prev_text.matches('\n').count();
-                        let coalesce = self
-                            .last_typing_undo
-                            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(700))
-                            && delta <= 4
-                            && !newline_change
-                            && !self.undo_stack.is_empty();
-                        if !coalesce {
-                            self.undo_stack.push(UndoEntry {
-                                text: prev_text,
-                                cursor: prev_cursor,
-                                selection: prev_sel,
-                            });
-                            trim_undo_stack(&mut self.undo_stack, MAX_UNDO_BYTES);
+                        // A lone quote typed with no selection: add the matching
+                        // closing quote (the cursor already ends up between them),
+                        // or, if the cursor was already before that same closing
+                        // quote, skip over it instead of doubling it.
+                        let quote = if self.auto_close_quotes
+                            && prev_sel.is_none()
+                            && self.text.len() == prev_text.len() + 1
+                            && prev_cursor < self.text.len()
+                            && self.text.is_char_boundary(prev_cursor)
+                            && self.text.is_char_boundary(prev_cursor + 1)
+                            && self.text[..prev_cursor] == prev_text[..prev_cursor]
+                            && self.text[prev_cursor + 1..] == prev_text[prev_cursor..]
+                        {
+                            let c = self.text[prev_cursor..prev_cursor + 1].chars().next().unwrap();
+                            matches!(c, '\'' | '"' | '`').then_some(c)
+                        } else {
+                            None
+                        };
+                        let skip = quote.is_some_and(|q| prev_text[prev_cursor..].starts_with(q));
+                        if skip {
+                            // Drop the typed quote so the cursor (after it) now
+                            // sits past the existing closing quote; text unchanged.
+                            self.text.remove(prev_cursor);
+                            changed = false;
+                        } else {
+                            let delta = (self.text.len() as isize - prev_text.len() as isize).unsigned_abs();
+                            let newline_change = self.text.matches('\n').count() != prev_text.matches('\n').count();
+                            let coalesce = self
+                                .last_typing_undo
+                                .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(700))
+                                && delta <= 4
+                                && !newline_change
+                                && !self.undo_stack.is_empty();
+                            if !coalesce {
+                                self.undo_stack.push(UndoEntry {
+                                    text: prev_text,
+                                    cursor: prev_cursor,
+                                    selection: prev_sel,
+                                });
+                                trim_undo_stack(&mut self.undo_stack, MAX_UNDO_BYTES);
+                            }
+                            self.redo_stack.clear();
+                            self.last_typing_undo = Some(std::time::Instant::now());
+                            if let Some(q) = quote {
+                                self.text.insert(prev_cursor + 1, q);
+                            }
                         }
-                        self.redo_stack.clear();
-                        self.last_typing_undo = Some(std::time::Instant::now());
                     }
                 }
-                self.version += 1;
-                self.job_cache = None;
-                self.error = None;
+                if changed {
+                    self.version += 1;
+                    self.job_cache = None;
+                    self.error = None;
+                }
             }
             text_rect = out.response.rect;
 
@@ -1824,6 +1865,61 @@ mod tests {
         // a plain US layout sends the quote as text, not as a dead key
         frame(&ctx, &mut ed, vec![quote_key(true, Modifiers::NONE), egui::Event::Text("'".into()), quote_key(false, Modifiers::NONE)]);
         assert_eq!(ed.text, "'");
+    }
+
+    #[test]
+    fn auto_close_adds_the_closing_quote_with_the_cursor_between() {
+        let (ctx, mut ed) = editor_with_focus("auto-close-single");
+        ed.set_auto_close_quotes(true);
+        frame(&ctx, &mut ed, vec![egui::Event::Text("'".into())]);
+        assert_eq!(ed.text, "''");
+        assert_eq!(ed.cursor, 1, "the cursor must sit between the quotes");
+        // one undo removes the pair
+        frame(&ctx, &mut ed, vec![key(Key::Z, Key::Z, true, Modifiers::COMMAND)]);
+        assert_eq!(ed.text, "");
+    }
+
+    #[test]
+    fn auto_close_skips_over_an_existing_closing_quote() {
+        let (ctx, mut ed) = editor_with_focus("auto-close-skip");
+        ed.set_auto_close_quotes(true);
+        frame(&ctx, &mut ed, vec![egui::Event::Text("'".into())]);
+        assert_eq!(ed.text, "''");
+        assert_eq!(ed.cursor, 1);
+        // typing the same quote before the closing one skips over it
+        frame(&ctx, &mut ed, vec![egui::Event::Text("'".into())]);
+        assert_eq!(ed.text, "''");
+        assert_eq!(ed.cursor, 2, "the cursor must move past the closing quote");
+    }
+
+    #[test]
+    fn auto_close_handles_double_quote_and_backtick() {
+        let (ctx, mut ed) = editor_with_focus("auto-close-double");
+        ed.set_auto_close_quotes(true);
+        frame(&ctx, &mut ed, vec![egui::Event::Text("\"".into())]);
+        assert_eq!(ed.text, "\"\"");
+        assert_eq!(ed.cursor, 1);
+
+        let (ctx, mut ed) = editor_with_focus("auto-close-backtick");
+        ed.set_auto_close_quotes(true);
+        frame(&ctx, &mut ed, vec![egui::Event::Text("`".into())]);
+        assert_eq!(ed.text, "``");
+        assert_eq!(ed.cursor, 1);
+    }
+
+    #[test]
+    fn auto_close_works_with_literal_quotes_and_can_be_turned_off() {
+        let (ctx, mut ed) = editor_with_focus("auto-close-literal");
+        ed.set_literal_quotes(true);
+        ed.set_auto_close_quotes(true);
+        frame(&ctx, &mut ed, vec![quote_key(true, Modifiers::NONE), quote_key(false, Modifiers::NONE)]);
+        assert_eq!(ed.text, "''");
+        assert_eq!(ed.cursor, 1);
+
+        let (ctx, mut ed) = editor_with_focus("auto-close-off");
+        ed.set_auto_close_quotes(false);
+        frame(&ctx, &mut ed, vec![egui::Event::Text("'".into())]);
+        assert_eq!(ed.text, "'", "the setting off must not add a closing quote");
     }
 
     #[test]
