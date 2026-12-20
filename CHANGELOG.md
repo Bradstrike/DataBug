@@ -6,6 +6,10 @@ Add a line under **Unreleased** in the same pull request as the change, in the s
 
 ## [Unreleased]
 
+### Fixed
+
+- Exporting results to a file no longer crashes the app on Linux
+
 ## [0.37.1] - 2026-12-20
 
 ### Fixed
