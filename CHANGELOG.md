@@ -6,6 +6,10 @@ Add a line under **Unreleased** in the same pull request as the change, in the s
 
 ## [Unreleased]
 
+### Fixed
+
+- Building with `--no-default-features` and a subset of drivers works again (`set_known_hosts_file` is defined even without the `ssh` feature)
+
 ## [0.37.0] - 2026-12-19
 
 ### Added
