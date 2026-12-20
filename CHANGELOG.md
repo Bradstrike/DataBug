@@ -6,6 +6,10 @@ Add a line under **Unreleased** in the same pull request as the change, in the s
 
 ## [Unreleased]
 
+### Added
+
+- Query editor: typing `'`, `"` or `` ` `` adds the matching closing quote with the cursor between them, and typing the same quote again before the closing one skips over it (Settings → *Auto-close quotes*)
+
 ## [0.37.2] - 2026-12-20
 
 ### Fixed

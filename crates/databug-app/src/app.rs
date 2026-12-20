@@ -3816,6 +3816,8 @@ impl DataBugApp {
                     ui.add_space(4.0);
                     changed |= crate::theme::checkbox(ui, p, &mut self.settings.literal_quotes, "Type ' and \" directly").on_hover_text("For keyboards where those keys are dead keys, such as US-International.\nThe next key is typed plainly, so 'select' stays ASCII; use AltGr or another dead key for accents.\nIME composition is off in the editor while this is on.").changed();
                     ui.add_space(4.0);
+                    changed |= crate::theme::checkbox(ui, p, &mut self.settings.auto_close_quotes, "Auto-close quotes").on_hover_text("Typing ', \" or ` adds the matching closing quote, with the cursor between them.\nTyping the same quote again before the closing one skips over it.").changed();
+                    ui.add_space(4.0);
                     ui.separator();
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
@@ -5409,6 +5411,7 @@ impl eframe::App for DataBugApp {
         if let Some(tab) = self.tabs.get_mut(self.active) {
             let focused = ctx.memory(|m| m.has_focus(tab.editor.id));
             tab.editor.set_literal_quotes(self.settings.literal_quotes);
+            tab.editor.set_auto_close_quotes(self.settings.auto_close_quotes);
             tab.editor.rewrite_quote_events(&mut raw_input.events, focused);
         }
         let line = ctx.options(|o| o.line_scroll_speed);
@@ -5764,6 +5767,7 @@ impl DataBugApp {
                             })
                             .collect();
                         tab.editor.set_literal_quotes(self.settings.literal_quotes);
+                        tab.editor.set_auto_close_quotes(self.settings.auto_close_quotes);
                         tab.editor.show(ui, &p, entry.map(|e| &e.catalog), &others, gen, self.settings.auto_complete, self.settings.code_font_size);
                         if let Some(q) = tab.editor.search_database.take() {
                             actions.push(Action::SearchDatabase);

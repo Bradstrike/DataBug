@@ -48,6 +48,11 @@ pub struct Settings {
     /// dead key.
     #[serde(default = "literal_quotes_default")]
     pub literal_quotes: bool,
+    /// Insert the matching closing quote when `'`, `"` or `` ` `` is typed,
+    /// with the cursor between the two; typing the same quote before a closing
+    /// one skips over it.
+    #[serde(default = "yes")]
+    pub auto_close_quotes: bool,
     /// Color overrides per theme: theme → (color key → RGB).
     pub custom_colors: BTreeMap<String, BTreeMap<String, [u8; 3]>>,
     /// Project shown in the explorer; `None` shows every connection.
@@ -101,6 +106,7 @@ impl Default for Settings {
             // Linux input methods compose the quote keys into accents or
             // cancel both characters; Windows already prints both.
             literal_quotes: cfg!(target_os = "linux"),
+            auto_close_quotes: true,
             custom_colors: BTreeMap::new(),
             current_project: None,
             check_updates: true,
